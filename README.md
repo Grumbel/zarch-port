@@ -59,7 +59,7 @@ See [docs/graphics.md](docs/graphics.md).
 
 shows the game in a headset, through the OpenXR runtime that is set up (SteamVR, Monado,
 ...). The land lies before you like a model on a table, 2 m wide, with the ship about 1 m
-away; status and radar float over it. The window shows the game as without VR.
+away; status and radar float over it. The window shows what the left eye sees.
 
 | | Keyboard | Gamepad |
 |---|---|---|

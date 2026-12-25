@@ -242,8 +242,10 @@ public:
       if (vr_) {
         play();
         next_frame_ += Machine::FRAME_US * 1000ull;
-        draw_gl(double(m_.frame_count()));
-        SDL_GL_SwapWindow(window_);
+        if (!mirrored_) {  // nobody wears the headset
+          draw_gl(double(m_.frame_count()));
+          SDL_GL_SwapWindow(window_);
+        }
       } else if (interactive()) {
         play();
         next_frame_ += Machine::FRAME_US * 1000ull;
@@ -356,11 +358,24 @@ private:
     if (vr_->ended()) {
       fprintf(stderr, "zarch: VR has ended%s%s\n", vr_->error().empty() ? "" : ": ", vr_->error().c_str());
       vr_.reset();
+      mirrored_ = false;
       SDL_GL_SetSwapInterval(1);
-    } else if (!shown) {
+      return false;
+    }
+    mirrored_ = shown;
+    if (shown) {
+      draw_mirror();
+      SDL_GL_SwapWindow(window_);
+    } else {
       SDL_Delay(2);
     }
     return false;
+  }
+
+  void draw_mirror() {
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(window_, &width, &height);
+    gl_renderer_->mirror(width, height);
   }
 
   bool draw_eye(render::Headset h, unsigned texture, unsigned format) {
@@ -463,7 +478,8 @@ private:
 
   bool write_view(const std::string& path) {
     if (!gl_) return false;
-    draw_gl(double(m_.frame_count()));
+    if (mirrored_) draw_mirror();
+    else draw_gl(double(m_.frame_count()));
     int width = 0, height = 0;
     SDL_GetWindowSizeInPixels(window_, &width, &height);
     return write_ppm(path, gl_renderer_->read_pixels(width, height), width, height);
@@ -592,6 +608,7 @@ private:
   std::optional<game::Scene> eye_scene_;    // of the picture for both eyes
   std::string headset_file_;
   unsigned eyes_texture_ = 0;
+  bool mirrored_ = false;  // the window shows what the headset shows
   double tile_ = opt_.tile, raised_ = 15;  // cm
   SDL_Renderer* renderer_ = nullptr;       // without it
   SDL_Texture* texture_ = nullptr;

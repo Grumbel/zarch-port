@@ -62,6 +62,19 @@ void main() {
   color = mix(mix(texel(i), texel(i + ivec2(1, 0)), f.x), mix(texel(i + ivec2(0, 1)), texel(i + ivec2(1, 1)), f.x), f.y);
 })";
 
+// What an eye in the headset saw, in the window.
+constexpr char MIRROR_FRAGMENT[] = R"(
+uniform sampler2D image;
+uniform vec4 part;  // left, bottom, width, height, from 0 to 1
+uniform bool encode;  // reading the texture has made its colors linear
+in vec2 at;
+out vec4 color;
+void main() {
+  vec3 c = texture(image, part.xy + vec2(at.x, 1.0 - at.y) * part.zw).rgb;
+  if (encode) c = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  color = vec4(c, 1.0);
+})";
+
 constexpr char MESH_VERTEX[] = R"(
 layout(location = 0) in vec4 vertex;
 layout(location = 1) in vec4 vertex_color;
@@ -115,8 +128,10 @@ struct Renderer::Gl {
   GL_1_FUNCTIONS(DECLARE_1)
 #undef DECLARE
 #undef DECLARE_1
-  GLuint picture = 0, mesh = 0, panel = 0, texture = 0, vao = 0, vbo = 0;
+  GLuint picture = 0, mesh = 0, panel = 0, mirror = 0, texture = 0, vao = 0, vbo = 0;
   GLuint samples[2] = {}, buffers[2] = {};  // color and depth; framebuffers: of these, of the target
+  GLuint seen = 0, seen_buffer = 0;  // what the first eye sees, for the window
+  float ahead_x = 0.5f, ahead_y = 0.5f;  // where straight ahead is in it, from the bottom left
   int samples_width = 0, samples_height = 0;
   unsigned samples_format = 0;
   std::string error;
@@ -182,7 +197,10 @@ Renderer::~Renderer() {
   gl_->DeleteProgram(gl_->picture);
   gl_->DeleteProgram(gl_->mesh);
   gl_->DeleteProgram(gl_->panel);
+  gl_->DeleteProgram(gl_->mirror);
   gl_->DeleteFramebuffers(2, gl_->buffers);
+  gl_->DeleteFramebuffers(1, &gl_->seen_buffer);
+  gl_->DeleteTextures(1, &gl_->seen);
   gl_->DeleteRenderbuffers(2, gl_->samples);
   gl_->DeleteTextures(1, &gl_->texture);
   gl_->DeleteBuffers(1, &gl_->vbo);
@@ -195,8 +213,10 @@ std::string Renderer::init() {
   gl.picture = gl.link(PICTURE_VERTEX, PICTURE_FRAGMENT);
   gl.mesh = gl.link(MESH_VERTEX, MESH_FRAGMENT);
   gl.panel = gl.link(PANEL_VERTEX, PICTURE_FRAGMENT);
+  gl.mirror = gl.link(PICTURE_VERTEX, MIRROR_FRAGMENT);
   gl.GenFramebuffers(2, gl.buffers);
   gl.GenRenderbuffers(2, gl.samples);
+  gl.GenFramebuffers(1, &gl.seen_buffer);
   gl.GenTextures(1, &gl.texture);
   gl.BindTexture(GL_TEXTURE_2D, gl.texture);
   gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -307,6 +327,13 @@ bool Renderer::draw_headset(const Picture& picture, const Headset& headset, unsi
       gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, kind[i], headset.width, headset.height);
       gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, use[i], GL_RENDERBUFFER, gl.samples[i]);
     }
+    if (gl.seen) gl.DeleteTextures(1, &gl.seen);
+    gl.GenTextures(1, &gl.seen);
+    gl.BindTexture(GL_TEXTURE_2D, gl.seen);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, GLint(format), headset.width, headset.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     gl.samples_width = headset.width;
     gl.samples_height = headset.height;
     gl.samples_format = format;
@@ -378,8 +405,31 @@ bool Renderer::draw_headset(const Picture& picture, const Headset& headset, unsi
   gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gl.buffers[1]);
   gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
   gl.BlitFramebuffer(0, 0, headset.width, headset.height, 0, 0, headset.width, headset.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (!headset.second) {
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gl.seen_buffer);
+    gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl.seen, 0);
+    gl.BlitFramebuffer(0, 0, headset.width, headset.height, 0, 0, headset.width, headset.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl.ahead_x = -headset.left / w;
+    gl.ahead_y = -headset.down / h;
+  }
   gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
   return true;
+}
+
+void Renderer::mirror(int width, int height) {
+  Gl& gl = *gl_;
+  if (!gl.seen || width <= 0 || height <= 0) return;
+  // The largest part with the shape of the window, around straight ahead if possible.
+  const float w = float(gl.samples_width), h = float(gl.samples_height), aspect = float(width) / float(height);
+  const float part_w = std::min(w, h * aspect), part_h = part_w / aspect;
+  const float x = std::clamp(gl.ahead_x * w - part_w / 2, 0.0f, w - part_w), y = std::clamp(gl.ahead_y * h - part_h / 2, 0.0f, h - part_h);
+  gl.Viewport(0, 0, width, height);
+  gl.BindTexture(GL_TEXTURE_2D, gl.seen);
+  gl.UseProgram(gl.mirror);
+  gl.Uniform4f(gl.at(gl.mirror, "place"), -1, 1, 2, -2);
+  gl.Uniform4f(gl.at(gl.mirror, "part"), x / w, y / h, part_w / w, part_h / h);
+  gl.Uniform1i(gl.at(gl.mirror, "encode"), gl.samples_format == GL_SRGB8_ALPHA8);
+  gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
 unsigned Renderer::make_texture(int width, int height) {

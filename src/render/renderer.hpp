@@ -52,6 +52,8 @@ public:
   // Draws into a texture; `format` is the texture's. The land is like a table before
   // the seat, or with more than 9 rows all around. False if it does not work.
   bool draw_headset(const Picture& picture, const Headset& view, unsigned texture, unsigned format);
+  // Fills the window with what the first eye saw last.
+  void mirror(int width, int height);
   unsigned make_texture(int width, int height);
   std::vector<uint32_t> read_texture(unsigned texture, int width, int height);
 
