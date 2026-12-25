@@ -53,6 +53,27 @@ resolution of the window, and move smoothly between the pictures of the game.
 
 See [docs/graphics.md](docs/graphics.md).
 
+## VR
+
+    nix run . -- --vr DISK
+
+shows the game in a headset, through the OpenXR runtime that is set up (SteamVR, Monado,
+...). The land lies before you like a model on a table, 2 m wide, with the ship about 1 m
+away; status and radar float over it. The window shows the game as without VR.
+
+| | Keyboard | Gamepad |
+|---|---|---|
+| make the present place and direction of the head the seat | Ctrl+R | Y |
+| larger / smaller world | Up / Down | D-pad up / down |
+| sit higher / lower | Right / Left | D-pad right / left |
+
+- `--vr-tile 100` starts with tiles of 100 cm instead of 8
+- `--rows 60` shows the land all around, 60 tiles far, instead of the table. As
+  everything around you then moves, this is harder on the stomach.
+
+A gamepad is recommended, since the keyboard cannot be seen. Without Nix, VR needs the OpenXR
+loader, X11, GL and EGL; `-DZARCH_OPENXR=OFF` builds without it.
+
 ## Gamepad
 
 The stick tilts the ship by up to 90 degrees; `--stick-tilt 180` lets it turn upside

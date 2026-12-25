@@ -10,11 +10,13 @@
 #include "keymap.hpp"
 #include "render/renderer.hpp"
 #include "script.hpp"
+#include "vr/session.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,7 +41,8 @@ struct Options {
   long frames = -1;
   double cpu_speed = 1, mouse_speed = 1, stick_tilt = 90;
   int rows = 9;
-  bool fullscreen = false, headless = false, offscreen = false, verbose = false, smooth = false, original = false, motion = true;
+  bool fullscreen = false, headless = false, offscreen = false, verbose = false, smooth = false, original = false, motion = true, vr = false;
+  double tile = 8;  // cm
 };
 
 void usage(FILE* out) {
@@ -60,6 +63,9 @@ void usage(FILE* out) {
           "  --original-motion  OpenGL shows only the moments that the game draws, about 13\n"
           "                     per second, and not the movement between them\n"
           "  --rows N           rows of tiles that OpenGL draws (9-240; the original has 9)\n"
+          "  --vr               in a headset, through OpenXR (recenter: Ctrl+R or Y)\n"
+          "  --vr-tile N        size of a tile of the land there in cm (1-500, default 8);\n"
+          "                     with --rows the land is all around, otherwise like a table\n"
           "\n"
           "Testing:\n"
           "  --headless         no window and no sound, as fast as possible\n"
@@ -98,6 +104,8 @@ bool parse(int argc, char** argv, Options& opt) {
     else if (a == "--original") opt.original = true;
     else if (a == "--original-motion") opt.motion = false;
     else if (a == "--rows") opt.rows = int(number(9, 240));
+    else if (a == "--vr") opt.vr = true;
+    else if (a == "--vr-tile") opt.tile = number(1, 500);
     else if (a == "--script") opt.script = value();
     else if (a == "--frames") opt.frames = long(number(0, 1e9));
     else if (a == "--wav") opt.wav = value();
@@ -169,6 +177,7 @@ public:
     if (opt_.headless) return;
     gamepad_.reset();
     if (audio_) SDL_DestroyAudioStream(audio_);
+    vr_.reset();
     gl_renderer_.reset();
     if (gl_) SDL_GL_DestroyContext(gl_);
     if (texture_) SDL_DestroyTexture(texture_);
@@ -196,6 +205,15 @@ public:
     const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (opt_.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
     if (open_gl(flags)) capture_ = std::make_unique<game::Capture>(m_);
     else if (opt_.offscreen || !open_plain(flags)) return false;
+    if (opt_.vr) {
+      const std::string error = gl_ ? (vr_ = std::make_unique<vr::Session>())->open() : "it needs OpenGL";
+      if (!error.empty()) {
+        fprintf(stderr, "zarch: no VR: %s\n", error.c_str());
+        return false;
+      }
+      SDL_GL_SetSwapInterval(0);  // the headset sets the rhythm
+    }
+    next_frame_ = SDL_GetTicksNS();
     if (opt_.offscreen) return true;
     grab(opt_.fullscreen);
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "zarch: no gamepads: %s\n", SDL_GetError());
@@ -210,6 +228,7 @@ public:
 
   int run() {
     while (!quit_ && !m_.halted()) {
+      if (vr_ && !run_vr()) continue;
       run_script();
       if (interactive()) {
         poll_events();
@@ -220,7 +239,12 @@ public:
       m_.run_frame();
       report();
       wav_.add(m_.audio());
-      if (interactive()) {
+      if (vr_) {
+        play();
+        next_frame_ += Machine::FRAME_US * 1000ull;
+        draw_gl(double(m_.frame_count()));
+        SDL_GL_SwapWindow(window_);
+      } else if (interactive()) {
         play();
         next_frame_ += Machine::FRAME_US * 1000ull;
         if (const Uint64 now = SDL_GetTicksNS(); now > next_frame_ + 100'000'000) next_frame_ = now;  // too slow: do not catch up
@@ -323,14 +347,100 @@ private:
     SDL_PutAudioStreamData(audio_, m_.audio().data(), int(m_.audio().size() * 2));
   }
 
+  // The headset sets the rhythm. True when the game has to do its next frame.
+  bool run_vr() {
+    if (const Uint64 now = SDL_GetTicksNS(); now > next_frame_ + 100'000'000) next_frame_ = now;
+    if (SDL_GetTicksNS() >= next_frame_) return true;
+    const bool shown = vr_->frame([this](const render::Headset& h, unsigned texture, unsigned format) { return draw_eye(h, texture, format); });
+    SDL_GL_MakeCurrent(window_, gl_);
+    if (vr_->ended()) {
+      fprintf(stderr, "zarch: VR has ended%s%s\n", vr_->error().empty() ? "" : ": ", vr_->error().c_str());
+      vr_.reset();
+      SDL_GL_SetSwapInterval(1);
+    } else if (!shown) {
+      SDL_Delay(2);
+    }
+    return false;
+  }
+
+  bool draw_eye(render::Headset h, unsigned texture, unsigned format) {
+    if (!h.second) {
+      eye_scene_ = original_ ? std::nullopt : capture_->scene(display_time(), opt_.motion);
+      m_.render(pixels_.data(), eye_scene_.has_value());
+    }
+    h.tile = float(tile_ / 100);
+    h.raised = float(raised_ / 100);
+    const bool ok = gl_renderer_->draw_headset(picture(eye_scene_), h, texture, format);
+    if (ok && vr_ && !headset_file_.empty()) write_ppm(std::exchange(headset_file_, {}), gl_renderer_->read_texture(texture, h.width, h.height), h.width, h.height);
+    return ok;
+  }
+
+  // In frames; between the last one of the game and the next.
+  double display_time() const {
+    const Uint64 now = SDL_GetTicksNS();
+    const double left = now < next_frame_ ? std::min(1.0, double(next_frame_ - now) / (Machine::FRAME_US * 1000.0)) : 0;
+    return double(m_.frame_count()) - left;
+  }
+
+  render::Picture picture(const std::optional<game::Scene>& scene) const {
+    return {pixels_.data(), opt_.smooth, scene ? &*scene : nullptr, &capture_->world(), opt_.rows};
+  }
+
+  // Keys and the gamepad's unused buttons, as the keyboard cannot be seen.
+  void change_view(double tile, double raised) {
+    tile_ = std::clamp(tile_ * tile, 1.0, 500.0);
+    raised_ = std::clamp(raised_ + raised, -100.0, 200.0);
+  }
+  bool vr_button(const SDL_Event& e) {
+    if (!vr_ || e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || m_.reading_line()) return false;
+    switch (e.gbutton.button) {
+      case SDL_GAMEPAD_BUTTON_NORTH: vr_->recenter(); return true;
+      case SDL_GAMEPAD_BUTTON_DPAD_UP: change_view(1.25, 0); return true;
+      case SDL_GAMEPAD_BUTTON_DPAD_DOWN: change_view(0.8, 0); return true;
+      case SDL_GAMEPAD_BUTTON_DPAD_LEFT: change_view(1, -5); return true;
+      case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: change_view(1, 5); return true;
+      default: return false;
+    }
+  }
+  bool vr_key(const SDL_KeyboardEvent& key) {
+    if (!vr_) return false;
+    switch (key.scancode) {
+      case SDL_SCANCODE_R: if (!(key.mod & SDL_KMOD_CTRL)) return false; vr_->recenter(); return true;
+      case SDL_SCANCODE_UP: change_view(1.25, 0); return true;
+      case SDL_SCANCODE_DOWN: change_view(0.8, 0); return true;
+      case SDL_SCANCODE_LEFT: change_view(1, -5); return true;
+      case SDL_SCANCODE_RIGHT: change_view(1, 5); return true;
+      default: return false;
+    }
+  }
+
+  // Both eyes side by side, without a headset; the head turned and moved.
+  bool write_eyes(const std::string& path, float yaw, float pitch, game::Vec3 at) {
+    if (!gl_) return false;
+    constexpr int SIZE = 800;
+    if (!eyes_texture_) eyes_texture_ = gl_renderer_->make_texture(SIZE, SIZE);
+    const float y = yaw * 0.0174533f, p = pitch * 0.0174533f;
+    render::Headset h;
+    h.width = h.height = SIZE;
+    h.eye.rotation = game::Matrix{{1, 0, 0}, {0, std::cos(p), std::sin(p)}, {0, -std::sin(p), std::cos(p)}} *
+                     game::Matrix{{std::cos(y), 0, -std::sin(y)}, {0, 1, 0}, {std::sin(y), 0, std::cos(y)}};
+    std::vector<uint32_t> both(size_t(SIZE * SIZE * 2));
+    for (int i = 0; i < 2; ++i) {
+      h.second = i;
+      h.eye.position = at + transposed(h.eye.rotation) * game::Vec3{i ? 0.032f : -0.032f, 0, 0};
+      if (!draw_eye(h, eyes_texture_, 0x8058 /* GL_RGBA8 */)) return false;
+      const auto pixels = gl_renderer_->read_texture(eyes_texture_, SIZE, SIZE);
+      for (int row = 0; row < SIZE; ++row) std::copy_n(&pixels[size_t(row * SIZE)], SIZE, &both[size_t((2 * row + i) * SIZE)]);
+    }
+    return write_ppm(path, both, SIZE * 2, SIZE);
+  }
+
   // As often as the display does, whatever the rhythm of the game.
   void show_until_next_frame() {
     constexpr Uint64 SHORTEST = 2'000'000;  // if the display does not wait
     do {
       const Uint64 start = SDL_GetTicksNS();
-      constexpr double FRAME_NS = Machine::FRAME_US * 1000.0;
-      const double left = start < next_frame_ ? std::min(1.0, double(next_frame_ - start) / FRAME_NS) : 0;
-      draw_gl(double(m_.frame_count()) - left);
+      draw_gl(display_time());
       SDL_GL_SwapWindow(window_);
       if (const Uint64 now = SDL_GetTicksNS(); now < start + SHORTEST) SDL_DelayPrecise(std::min(start + SHORTEST, std::max(now, next_frame_)) - now);
     } while (SDL_GetTicksNS() < next_frame_);
@@ -341,7 +451,7 @@ private:
     m_.render(pixels_.data(), scene.has_value());
     int width = 0, height = 0;
     SDL_GetWindowSizeInPixels(window_, &width, &height);
-    gl_renderer_->draw({pixels_.data(), opt_.smooth, scene ? &*scene : nullptr, &capture_->world(), opt_.rows}, width, height);
+    gl_renderer_->draw(picture(scene), width, height);
   }
 
   static bool write_ppm(const std::string& path, const std::vector<uint32_t>& pixels, int width, int height) {
@@ -388,7 +498,7 @@ private:
           if (e.button.button == SDL_BUTTON_MIDDLE) m_.mouse_button(Machine::MENU, e.button.down);
           if (e.button.button == SDL_BUTTON_RIGHT) m_.mouse_button(Machine::ADJUST, e.button.down);
           break;
-        default: gamepad_->event(e); break;
+        default: if (!vr_button(e)) gamepad_->event(e); break;
       }
     }
   }
@@ -400,6 +510,7 @@ private:
     }
     if (key.scancode == SDL_SCANCODE_F10) { if (!key.repeat) original_ = !original_; return; }
     if (key.scancode == SDL_SCANCODE_F12) { grab(false); return; }
+    if (vr_key(key)) return;
     m_.key(inkey_number(key.scancode), true);
     if (const uint8_t c = typed_character(key.scancode, key.mod)) m_.type(c);
   }
@@ -445,6 +556,12 @@ private:
     } else if (e.cmd == "shot") {
       m_.render(pixels_.data());
       return write_ppm(arg(0), pixels_, Machine::WIDTH, Machine::HEIGHT);
+    } else if (e.cmd == "eyes") {
+      return write_eyes(arg(0), float(number(1)), float(number(2)), {float(number(3)), float(number(4)), float(number(5))});
+    } else if (e.cmd == "headset") {
+      headset_file_ = arg(0);
+    } else if (e.cmd == "tile") {
+      tile_ = std::clamp(number(0), 1.0, 500.0);
     } else if (e.cmd == "view") {
       return write_view(arg(0));
     } else if (e.cmd == "ram") {
@@ -471,6 +588,11 @@ private:
   SDL_GLContext gl_ = nullptr;
   std::unique_ptr<render::Renderer> gl_renderer_;
   std::unique_ptr<game::Capture> capture_;  // with OpenGL
+  std::unique_ptr<vr::Session> vr_;         // only with --vr
+  std::optional<game::Scene> eye_scene_;    // of the picture for both eyes
+  std::string headset_file_;
+  unsigned eyes_texture_ = 0;
+  double tile_ = opt_.tile, raised_ = 15;  // cm
   SDL_Renderer* renderer_ = nullptr;       // without it
   SDL_Texture* texture_ = nullptr;
   SDL_AudioStream* audio_ = nullptr;

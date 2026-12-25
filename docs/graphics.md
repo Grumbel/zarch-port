@@ -51,3 +51,22 @@ over the picture of OpenGL.
   relative to the eye, everything else in the world.
 - `--rows` draws more of the world; the light then fades over the longer distance, and
   the last quarter ends in darkness
+
+## VR
+
+- The world is shrunk around the head: `render::Headset::tile` is the size of a tile. As
+  this does not change what one eye sees, the ship is where the game has it for any size.
+  `raised` lifts the seat, to look at the land more from above.
+- Without `--rows`, the land is a table of 24 x 24 tiles, 5 to 29 before the eye. With it,
+  the land goes as far to all sides. Triangles that face away are not left out, as there is
+  a depth buffer and each eye sees others.
+- Status and radar are two panels, and the whole picture is one while there is text
+  (`has_text`). They have a depth, too, so that the ship can be before them.
+- The headset sets the rhythm (`Frontend::run_vr`), and the game does its frames when they
+  are due.
+
+To test without a headset: the script command `eyes FILE YAW PITCH X Y Z` draws both eyes
+without a runtime. Monado has a simulated headset; `headset FILE` saves what it gets:
+
+    XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 monado-service
+    XR_RUNTIME_JSON=.../openxr_monado.json build/zarch --offscreen --vr --script FILE DISK

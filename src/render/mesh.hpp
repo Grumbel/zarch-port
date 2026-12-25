@@ -21,6 +21,8 @@ struct Vertex {
 // ahead and 6 to each side.
 struct Extent {
   float near_edge = 9, far_edge = 18, side = 6;
+  bool all_sides = false;  // it is not looked at from the origin, but from everywhere
+  game::Vec3 viewer;       // about there
   float spread = 0;  // if not 0, only what is within `spread` * z + 2 to each side
 };
 

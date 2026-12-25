@@ -99,6 +99,14 @@ EOF
 sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/; s/fly\.ram/gl-fly.ram/' fly.txt > gl-fly.txt
 sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/' demo.txt > gl-demo.txt
 sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/' score.txt > gl-score.txt
+cat > gl-eyes.txt <<EOF
+60 key Space
+100 eyes gl-eyes-start.ppm 0 -20 0 0 0
+140 button left 1
+150 mouse 200 0
+240 eyes gl-eyes-side.ppm 40 -30 -0.6 -0.2 0.2
+241 quit
+EOF
 gl() { "$exe" --offscreen --verbose --script "$1.txt" "$disk" 2> "$1.log" || echo "no pictures of OpenGL: $(cat "$1.log")"; }
 run() { "$exe" --headless --verbose --script "$1.txt" --wav "$2.wav" "$disk" 2> "$2.log"; }
 run demo demo & a=$!
@@ -110,7 +118,8 @@ wait $a; wait $b; wait $c; wait $d; wait $e
 gl gl-fly & a=$!
 gl gl-demo & b=$!
 gl gl-score & c=$!
-wait $a; wait $b; wait $c
+gl gl-eyes & d=$!
+wait $a; wait $b; wait $c; wait $d
 [ ! -e gl-fly.ram ] || cmp fly.ram gl-fly.ram
 mv fly.ram fly-first.ram
 run fly fly-again

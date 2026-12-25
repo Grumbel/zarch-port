@@ -9,6 +9,10 @@
 //   stick <x> <y> (the gamepad's, -1 to 1: right, down; kept until changed)
 //   pad <button> <0|1> (a b x y lb rb lt rt start back up down left right)
 //   view <file.ppm> (what OpenGL draws; shot: what the original draws)
+//   eyes <file.ppm> <yaw> <pitch> <x> <y> <z> (what a headset shows, without one;
+//     degrees to the right and up, meters right, down, forward)
+//   headset <file.ppm> (the next picture for an eye of the real one)
+//   tile <cm> (size of the land in a headset)
 //   shot <file.ppm>   quit
 //   regs (print the processor's state)
 //   ram <file> (write the memory)

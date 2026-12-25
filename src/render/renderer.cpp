@@ -19,6 +19,7 @@ constexpr float SCREEN_W = 320, SCREEN_H = 256;
 // The game's camera, in pixels: focal length, and what is straight ahead.
 constexpr float FOCAL = 256, CENTER_X = 160, CENTER_Y = 80;
 constexpr float NEAR = 1, FAR = 400;
+constexpr float NEAR_HEADSET = 0.02f;  // meters
 constexpr float FADE = 0.25f;  // the part of a longer view that ends in darkness
 
 // A quad; `at` goes from (0, 0) at the top left to (1, 1).
@@ -28,6 +29,20 @@ out vec2 at;
 void main() {
   at = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   gl_Position = vec4(place.xy + at * place.zw, 0.0, 1.0);
+})";
+
+// The same on a rectangle in space.
+constexpr char PANEL_VERTEX[] = R"(
+uniform vec4 projection;
+uniform vec2 depth;
+uniform vec3 corner, across, along;  // from the eye: right, down, forward
+uniform vec4 part;  // of the picture: left, top, width, height, from 0 to 1
+out vec2 at;
+void main() {
+  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  at = part.xy + q * part.zw;
+  vec3 p = corner + across * q.x + along * q.y;
+  gl_Position = vec4(p.xy * projection.xy + p.z * projection.zw, p.z * depth.x + depth.y, p.z);
 })";
 
 constexpr char PICTURE_FRAGMENT[] = R"(
@@ -51,15 +66,17 @@ constexpr char MESH_VERTEX[] = R"(
 layout(location = 0) in vec4 vertex;
 layout(location = 1) in vec4 vertex_color;
 uniform vec4 projection;  // scale and offset of x / z and y / z
+uniform mat3 rotation;
+uniform vec3 viewer;
 uniform vec2 depth;
-uniform vec2 fade;  // where it gets dark: begin, end
+uniform vec3 fade;  // where it gets dark: begin, end; 1: to all sides, 0: ahead
 flat out vec4 shade;
 out float light;
 void main() {
   shade = vertex_color;
-  light = 1.0 - clamp((vertex.z - fade.x) / (fade.y - fade.x), 0.0, 1.0);
-  float z = vertex.z * (1.0 - 0.0015 * vertex.w);  // the layers
-  gl_Position = vec4(vertex.xy * projection.xy + vertex.z * projection.zw, (z * depth.x + depth.y) / z * vertex.z, vertex.z);
+  light = 1.0 - clamp((mix(vertex.z, length(vertex.xz), fade.z) - fade.x) / (fade.y - fade.x), 0.0, 1.0);
+  vec3 p = rotation * (vertex.xyz - viewer);
+  gl_Position = vec4(p.xy * projection.xy + p.z * projection.zw, p.z * depth.x + depth.y / (1.0 - 0.0015 * vertex.w), p.z);
 })";
 
 constexpr char MESH_FRAGMENT[] = R"(
@@ -77,7 +94,13 @@ void main() { color = vec4(shade.rgb * light, 1.0); })";
   F(PFNGLCREATEPROGRAMPROC, CreateProgram) F(PFNGLATTACHSHADERPROC, AttachShader) F(PFNGLLINKPROGRAMPROC, LinkProgram) \
   F(PFNGLGETPROGRAMIVPROC, GetProgramiv) F(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog) F(PFNGLDELETEPROGRAMPROC, DeleteProgram) \
   F(PFNGLUSEPROGRAMPROC, UseProgram) F(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation) F(PFNGLUNIFORM1IPROC, Uniform1i) \
-  F(PFNGLUNIFORM2FPROC, Uniform2f) F(PFNGLUNIFORM4FPROC, Uniform4f) \
+  F(PFNGLUNIFORM2FPROC, Uniform2f) F(PFNGLUNIFORM4FPROC, Uniform4f) F(PFNGLUNIFORM3FPROC, Uniform3f) \
+  F(PFNGLUNIFORMMATRIX3FVPROC, UniformMatrix3fv) F(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers) F(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer) \
+  F(PFNGLDELETEFRAMEBUFFERSPROC, DeleteFramebuffers) F(PFNGLFRAMEBUFFERTEXTURE2DPROC, FramebufferTexture2D) \
+  F(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus) F(PFNGLGENRENDERBUFFERSPROC, GenRenderbuffers) \
+  F(PFNGLBINDRENDERBUFFERPROC, BindRenderbuffer) F(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers) \
+  F(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, RenderbufferStorageMultisample) \
+  F(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer) F(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer) \
   F(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays) F(PFNGLBINDVERTEXARRAYPROC, BindVertexArray) F(PFNGLDELETEVERTEXARRAYSPROC, DeleteVertexArrays) \
   F(PFNGLGENBUFFERSPROC, GenBuffers) F(PFNGLBINDBUFFERPROC, BindBuffer) F(PFNGLBUFFERDATAPROC, BufferData) F(PFNGLDELETEBUFFERSPROC, DeleteBuffers) \
   F(PFNGLVERTEXATTRIBPOINTERPROC, VertexAttribPointer) F(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray)
@@ -92,7 +115,10 @@ struct Renderer::Gl {
   GL_1_FUNCTIONS(DECLARE_1)
 #undef DECLARE
 #undef DECLARE_1
-  GLuint picture = 0, mesh = 0, texture = 0, vao = 0, vbo = 0;
+  GLuint picture = 0, mesh = 0, panel = 0, texture = 0, vao = 0, vbo = 0;
+  GLuint samples[2] = {}, buffers[2] = {};  // color and depth; framebuffers: of these, of the target
+  int samples_width = 0, samples_height = 0;
+  unsigned samples_format = 0;
   std::string error;
 
   bool load() {
@@ -140,6 +166,12 @@ struct Renderer::Gl {
     return program;
   }
 
+  void upload(const Picture& p) {
+    BindTexture(GL_TEXTURE_2D, texture);
+    // Red and blue are exchanged in the shader: OpenGL ES has no BGRA.
+    TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, int(SCREEN_W), int(SCREEN_H), 0, GL_RGBA, GL_UNSIGNED_BYTE, p.pixels);
+  }
+
   GLint at(GLuint program, const char* name) const { return GetUniformLocation(program, name); }
 };
 
@@ -149,6 +181,9 @@ Renderer::~Renderer() {
   if (!gl_->vbo) return;
   gl_->DeleteProgram(gl_->picture);
   gl_->DeleteProgram(gl_->mesh);
+  gl_->DeleteProgram(gl_->panel);
+  gl_->DeleteFramebuffers(2, gl_->buffers);
+  gl_->DeleteRenderbuffers(2, gl_->samples);
   gl_->DeleteTextures(1, &gl_->texture);
   gl_->DeleteBuffers(1, &gl_->vbo);
   gl_->DeleteVertexArrays(1, &gl_->vao);
@@ -159,6 +194,9 @@ std::string Renderer::init() {
   if (!gl.load()) return "functions of OpenGL are missing";
   gl.picture = gl.link(PICTURE_VERTEX, PICTURE_FRAGMENT);
   gl.mesh = gl.link(MESH_VERTEX, MESH_FRAGMENT);
+  gl.panel = gl.link(PANEL_VERTEX, PICTURE_FRAGMENT);
+  gl.GenFramebuffers(2, gl.buffers);
+  gl.GenRenderbuffers(2, gl.samples);
   gl.GenTextures(1, &gl.texture);
   gl.BindTexture(GL_TEXTURE_2D, gl.texture);
   gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -175,6 +213,35 @@ std::string Renderer::init() {
   return gl.error;
 }
 
+struct Renderer::View {
+  float projection[4];  // scale and offset of x / z and y / z
+  float near = NEAR;
+  game::Matrix rotation;
+  game::Vec3 at;  // in tiles
+  float fade_start = FAR, fade_end = 2 * FAR;
+
+  float depth_scale() const { return (FAR + near) / (FAR - near); }
+  float depth_offset() const { return -2 * FAR * near / (FAR - near); }
+};
+
+void Renderer::draw_scene(const Picture& picture, const Extent& extent, const View& view, bool build_mesh) {
+  Gl& gl = *gl_;
+  if (build_mesh) {
+    build(*picture.scene, *picture.world, extent, mesh_);
+    gl.BufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh_.size() * sizeof(Vertex)), mesh_.data(), GL_STREAM_DRAW);
+  }
+  gl.Enable(GL_DEPTH_TEST);
+  gl.DepthFunc(GL_LEQUAL);
+  gl.UseProgram(gl.mesh);
+  gl.Uniform4f(gl.at(gl.mesh, "projection"), view.projection[0], view.projection[1], view.projection[2], view.projection[3]);
+  gl.UniformMatrix3fv(gl.at(gl.mesh, "rotation"), 1, GL_TRUE, &view.rotation.x.x);
+  gl.Uniform3f(gl.at(gl.mesh, "viewer"), view.at.x, view.at.y, view.at.z);
+  gl.Uniform3f(gl.at(gl.mesh, "fade"), view.fade_start, view.fade_end, extent.all_sides ? 1 : 0);
+  gl.Uniform2f(gl.at(gl.mesh, "depth"), view.depth_scale(), view.depth_offset());
+  gl.DrawArrays(GL_TRIANGLES, 0, GLsizei(mesh_.size()));
+  gl.Disable(GL_DEPTH_TEST);
+}
+
 void Renderer::draw(const Picture& picture, int width, int height) {
   Gl& gl = *gl_;
   if (width <= 0 || height <= 0) return;
@@ -186,31 +253,23 @@ void Renderer::draw(const Picture& picture, int width, int height) {
 
   if (picture.scene) {
     Extent extent;
-    float fade_start = FAR, fade_end = 2 * FAR;
+    View view;
+    view.projection[0] = 2 * FOCAL * scale / w;
+    view.projection[1] = -2 * FOCAL * scale / h;
+    view.projection[2] = 2 * (left + CENTER_X * scale) / w - 1;
+    view.projection[3] = 1 - 2 * (top + CENTER_Y * scale) / h;
     if (picture.rows > 9) {
       extent.far_edge = extent.near_edge + float(picture.rows);
       extent.near_edge = 4;  // below the screen
       extent.spread = w / 2 / (FOCAL * scale);
       extent.side = extent.spread * extent.far_edge + 2;
-      fade_end = extent.far_edge;
-      fade_start = std::max(18.0f, fade_end * (1 - FADE));
+      view.fade_end = extent.far_edge;
+      view.fade_start = std::max(18.0f, view.fade_end * (1 - FADE));
     }
-    build(*picture.scene, *picture.world, extent, mesh_);
-    gl.Enable(GL_DEPTH_TEST);
-    gl.DepthFunc(GL_LEQUAL);
-    gl.UseProgram(gl.mesh);
-    gl.Uniform4f(gl.at(gl.mesh, "projection"), 2 * FOCAL * scale / w, -2 * FOCAL * scale / h, 2 * (left + CENTER_X * scale) / w - 1,
-                 1 - 2 * (top + CENTER_Y * scale) / h);
-    gl.Uniform2f(gl.at(gl.mesh, "fade"), fade_start, fade_end);
-    gl.Uniform2f(gl.at(gl.mesh, "depth"), (FAR + NEAR) / (FAR - NEAR), -2 * FAR * NEAR / (FAR - NEAR));
-    gl.BufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh_.size() * sizeof(Vertex)), mesh_.data(), GL_STREAM_DRAW);
-    gl.DrawArrays(GL_TRIANGLES, 0, GLsizei(mesh_.size()));
-    gl.Disable(GL_DEPTH_TEST);
+    draw_scene(picture, extent, view, true);
   }
 
-  gl.BindTexture(GL_TEXTURE_2D, gl.texture);
-  // Red and blue are exchanged in the shader: OpenGL ES has no BGRA.
-  gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, int(SCREEN_W), int(SCREEN_H), 0, GL_RGBA, GL_UNSIGNED_BYTE, picture.pixels);
+  gl.upload(picture);
   gl.Enable(GL_BLEND);
   gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   gl.UseProgram(gl.picture);
@@ -218,6 +277,126 @@ void Renderer::draw(const Picture& picture, int width, int height) {
   gl.Uniform1i(gl.at(gl.picture, "smooth_pixels"), picture.smooth);
   gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   gl.Disable(GL_BLEND);
+}
+
+// ---- headset ----------------------------------------------------------------
+
+namespace {
+
+constexpr Rect ALL{0, 0, 320, 256}, STATUS{0, 0, 320, 24}, RADAR{0, 24, 64, 64};
+
+bool inside(const Rect& r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+// Text over the 3D picture, or none of it: then status and radar can stand apart.
+bool has_text(const uint32_t* pixels) {
+  for (int y = 0; y < ALL.h; ++y)
+    for (int x = 0; x < ALL.w; ++x)
+      if (pixels[y * ALL.w + x] >> 24 && !inside(STATUS, x, y) && !inside(RADAR, x, y)) return true;
+  return false;
+}
+
+}  // namespace
+
+bool Renderer::draw_headset(const Picture& picture, const Headset& headset, unsigned texture, unsigned format) {
+  Gl& gl = *gl_;
+  gl.BindFramebuffer(GL_FRAMEBUFFER, gl.buffers[0]);
+  if (headset.width != gl.samples_width || headset.height != gl.samples_height || format != gl.samples_format) {
+    const GLenum kind[] = {format, GL_DEPTH_COMPONENT24}, use[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT};
+    for (int i = 0; i < 2; ++i) {
+      gl.BindRenderbuffer(GL_RENDERBUFFER, gl.samples[i]);
+      gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, kind[i], headset.width, headset.height);
+      gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, use[i], GL_RENDERBUFFER, gl.samples[i]);
+    }
+    gl.samples_width = headset.width;
+    gl.samples_height = headset.height;
+    gl.samples_format = format;
+  }
+  if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { gl.BindFramebuffer(GL_FRAMEBUFFER, 0); return false; }
+  gl.Viewport(0, 0, headset.width, headset.height);
+  gl.ClearColor(0, 0, 0, 1);
+  gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  const float w = headset.right - headset.left, h = headset.up - headset.down;
+  View view;
+  view.projection[0] = 2 / w;
+  view.projection[1] = -2 / h;
+  view.projection[2] = -(headset.right + headset.left) / w;
+  view.projection[3] = -(headset.up + headset.down) / h;
+  view.near = NEAR_HEADSET / headset.tile;
+  view.rotation = headset.eye.rotation;
+  view.at = (headset.eye.position - game::Vec3{0, picture.scene && picture.scene->ground ? headset.raised : 0, 0}) * (1 / headset.tile);
+  if (picture.scene) {
+    Extent extent;
+    extent.all_sides = true;
+    extent.viewer = view.at;
+    if (picture.rows > 9) {
+      extent.side = extent.far_edge = float(picture.rows) + 9;
+      extent.near_edge = -extent.far_edge;
+      view.fade_end = extent.far_edge;
+      view.fade_start = view.fade_end * (1 - FADE);
+    } else {
+      extent.near_edge = 5;
+      extent.far_edge = 29;
+      extent.side = 12;
+    }
+    draw_scene(picture, extent, view, !headset.second);
+  }
+
+  // Parts of the emulated picture in front of the seat; places in meters. In depth
+  // they are among the things of the scene.
+  gl.upload(picture);
+  gl.Enable(GL_DEPTH_TEST);
+  gl.Enable(GL_BLEND);
+  gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  gl.UseProgram(gl.panel);
+  gl.Uniform1i(gl.at(gl.panel, "smooth_pixels"), picture.smooth);
+  gl.Uniform4f(gl.at(gl.panel, "projection"), view.projection[0], view.projection[1], view.projection[2], view.projection[3]);
+  gl.Uniform2f(gl.at(gl.panel, "depth"), view.depth_scale(), view.depth_offset());
+  const auto panel = [&](const Rect& part, float left, float top, float width, float distance) {
+    const float one = 1 / headset.tile;
+    const game::Matrix axes = transposed(view.rotation);  // its rows are the images of the axes
+    const game::Vec3 corner = view.rotation * (game::Vec3{left, top, distance} - headset.eye.position) * one;
+    const game::Vec3 across = axes.x * (width * one), along = axes.y * (width * float(part.h) / float(part.w) * one);
+    gl.Uniform4f(gl.at(gl.panel, "part"), float(part.x) / SCREEN_W, float(part.y) / SCREEN_H, float(part.w) / SCREEN_W, float(part.h) / SCREEN_H);
+    gl.Uniform3f(gl.at(gl.panel, "corner"), corner.x, corner.y, corner.z);
+    gl.Uniform3f(gl.at(gl.panel, "across"), across.x, across.y, across.z);
+    gl.Uniform3f(gl.at(gl.panel, "along"), along.x, along.y, along.z);
+    gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  };
+  if (!picture.scene) {
+    panel(ALL, -0.7f, -0.56f, 1.4f, 1.5f);
+  } else if (has_text(picture.pixels)) {
+    panel(ALL, -0.45f, -0.46f, 0.9f, 0.95f);
+  } else {
+    panel(STATUS, -0.5f, -0.42f, 1, 1.3f);
+    panel(RADAR, -0.95f, -0.3f, 0.34f, 1.3f);
+  }
+  gl.Disable(GL_BLEND);
+  gl.Disable(GL_DEPTH_TEST);
+
+  gl.BindFramebuffer(GL_READ_FRAMEBUFFER, gl.buffers[0]);
+  gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gl.buffers[1]);
+  gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  gl.BlitFramebuffer(0, 0, headset.width, headset.height, 0, 0, headset.width, headset.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+  return true;
+}
+
+unsigned Renderer::make_texture(int width, int height) {
+  GLuint t = 0;
+  gl_->GenTextures(1, &t);
+  gl_->BindTexture(GL_TEXTURE_2D, t);
+  gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  gl_->TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  return t;
+}
+
+std::vector<uint32_t> Renderer::read_texture(unsigned texture, int width, int height) {
+  gl_->BindFramebuffer(GL_FRAMEBUFFER, gl_->buffers[1]);
+  gl_->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  auto out = read_pixels(width, height);
+  gl_->BindFramebuffer(GL_FRAMEBUFFER, 0);
+  return out;
 }
 
 std::vector<uint32_t> Renderer::read_pixels(int width, int height) {

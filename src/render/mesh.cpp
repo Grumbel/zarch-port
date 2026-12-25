@@ -88,7 +88,7 @@ private:
   // always gets as dark at the far edge as there.
   float distance(float z) const {
     constexpr float NEAREST = 9, SHIP = 14, FARTHEST = 18;
-    if (z <= SHIP) return std::max(z, NEAREST);
+    if (z <= SHIP || e_.far_edge <= FARTHEST) return std::clamp(z, NEAREST, FARTHEST);
     return SHIP + (z - SHIP) * (FARTHEST - SHIP) / (e_.far_edge - SHIP);
   }
 
@@ -187,7 +187,7 @@ private:
       const Vec3 normal = model.turns ? rotation * f.normal : f.normal;
       const Vec3 a = points_[size_t(f.corner[0])], b = points_[size_t(f.corner[1])], c = points_[size_t(f.corner[2])];
       if (model.shadow && scene_.ground && at.z < SHADOWS_END && (!model.turns || normal.y <= 0)) shadow(a, b, c);
-      if (model.turns && dot(normal, a) > 0) continue;
+      if (model.turns && !e_.all_sides && dot(normal, a) > 0) continue;
       const float light = (1 - normal.y) * 8 + std::clamp(-normal.x * 8, 0.0f, 1.0f) - distance(at.z) / 2;
       const Color color = lit({f.color[0], f.color[1], f.color[2]}, light);
       for (const Vec3& p : {a, b, c}) vertex(p, THINGS + float(f.layer), color);
@@ -217,7 +217,16 @@ private:
     const Vec3 at = p.at - scene_.eye;
     if (std::abs(at.x) >= e_.side - WIDTH || at.z <= e_.near_edge + WIDTH || at.z >= e_.far_edge - WIDTH) return;
     const Color c{uint8_t(p.color >> 16), uint8_t(p.color >> 8), uint8_t(p.color)};
-    quad(at, {WIDTH, 0, 0}, {0, HEIGHT, 0}, THINGS, c);
+    Vec3 across{1, 0, 0}, along{0, 1, 0};
+    if (e_.all_sides) {
+      const Vec3 way = at - e_.viewer;
+      const float flat = std::hypot(way.x, way.z), length = std::sqrt(dot(way, way));
+      if (flat > 1e-3f) {
+        across = {way.z / flat, 0, -way.x / flat};
+        along = Vec3{-way.x * way.y / flat, flat, -way.z * way.y / flat} * (1 / length);
+      }
+    }
+    quad(at, across * WIDTH, along * HEIGHT, THINGS, c);
     const Vec3 a{at.x - WIDTH, 0, at.z - WIDTH}, b{at.x + WIDTH, 0, at.z - WIDTH}, d{at.x - WIDTH, 0, at.z + WIDTH}, e{at.x + WIDTH, 0, at.z + WIDTH};
     shadow(a, b, d);
     shadow(b, d, e);

@@ -12,12 +12,16 @@
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        vrLibraries = pkgs.lib.makeLibraryPath [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ];
         zarch = pkgs.stdenv.mkDerivation {
           pname = "zarch";
           version = "0.1.0";
           src = self;
           nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config ];
-          buildInputs = [ pkgs.sdl3 ];
+          buildInputs = [ pkgs.sdl3 pkgs.openxr-loader pkgs.libglvnd pkgs.libx11 ];
+          cmakeFlags = [ "-DZARCH_OPENXR=ON" ];
+          # SteamVR loads these by name from its OpenXR runtime.
+          postFixup = "patchelf --add-rpath ${vrLibraries} $out/bin/zarch";
           nativeCheckInputs = [ pkgs.unicorn ];
           doCheck = true;
           meta = {
@@ -32,6 +36,7 @@
         checks.build = zarch;
         devShells.default = pkgs.mkShell {
           inputsFrom = [ zarch ];
+          LD_LIBRARY_PATH = vrLibraries;
           packages = [ pkgs.unicorn (pkgs.python3.withPackages (p: [ p.capstone ])) ];
         };
       });

@@ -35,6 +35,12 @@ struct Matrix {
 };
 inline Vec3 operator*(const Matrix& m, Vec3 v) { return {dot(m.x, v), dot(m.y, v), dot(m.z, v)}; }
 
+inline Matrix transposed(const Matrix& m) { return {{m.x.x, m.y.x, m.z.x}, {m.x.y, m.y.y, m.z.y}, {m.x.z, m.y.z, m.z.z}}; }
+inline Matrix operator*(const Matrix& a, const Matrix& b) {
+  const Matrix t = transposed(b);
+  return {t * a.x, t * a.y, t * a.z};
+}
+
 struct Face {
   Vec3 normal;
   std::array<int, 3> corner{};
