@@ -47,5 +47,7 @@ over the picture of OpenGL.
 - the edges of the landscape stay where they are and do not follow the tiles; light
   changes smoothly
 - between two pictures of the game everything moves on (`game::between`). This shows the
-  game one of its pictures later, about 75 ms.
-- `--rows` draws more of the world; the light then fades over the longer distance
+  game by the time of its slowest recent picture later, about 80 ms. The ship is moved
+  relative to the eye, everything else in the world.
+- `--rows` draws more of the world; the light then fades over the longer distance, and
+  the last quarter ends in darkness

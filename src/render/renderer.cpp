@@ -19,6 +19,7 @@ constexpr float SCREEN_W = 320, SCREEN_H = 256;
 // The game's camera, in pixels: focal length, and what is straight ahead.
 constexpr float FOCAL = 256, CENTER_X = 160, CENTER_Y = 80;
 constexpr float NEAR = 1, FAR = 400;
+constexpr float FADE = 0.25f;  // the part of a longer view that ends in darkness
 
 // A quad; `at` goes from (0, 0) at the top left to (1, 1).
 constexpr char PICTURE_VERTEX[] = R"(
@@ -51,17 +52,21 @@ layout(location = 0) in vec4 vertex;
 layout(location = 1) in vec4 vertex_color;
 uniform vec4 projection;  // scale and offset of x / z and y / z
 uniform vec2 depth;
+uniform vec2 fade;  // where it gets dark: begin, end
 flat out vec4 shade;
+out float light;
 void main() {
   shade = vertex_color;
+  light = 1.0 - clamp((vertex.z - fade.x) / (fade.y - fade.x), 0.0, 1.0);
   float z = vertex.z * (1.0 - 0.0015 * vertex.w);  // the layers
   gl_Position = vec4(vertex.xy * projection.xy + vertex.z * projection.zw, (z * depth.x + depth.y) / z * vertex.z, vertex.z);
 })";
 
 constexpr char MESH_FRAGMENT[] = R"(
 flat in vec4 shade;
+in float light;
 out vec4 color;
-void main() { color = shade; })";
+void main() { color = vec4(shade.rgb * light, 1.0); })";
 
 }  // namespace
 
@@ -181,10 +186,14 @@ void Renderer::draw(const Picture& picture, int width, int height) {
 
   if (picture.scene) {
     Extent extent;
+    float fade_start = FAR, fade_end = 2 * FAR;
     if (picture.rows > 9) {
       extent.far_edge = extent.near_edge + float(picture.rows);
       extent.near_edge = 4;  // below the screen
-      extent.side = std::max(extent.side, w / 2 / (FOCAL * scale) * extent.far_edge + 1);
+      extent.spread = w / 2 / (FOCAL * scale);
+      extent.side = extent.spread * extent.far_edge + 2;
+      fade_end = extent.far_edge;
+      fade_start = std::max(18.0f, fade_end * (1 - FADE));
     }
     build(*picture.scene, *picture.world, extent, mesh_);
     gl.Enable(GL_DEPTH_TEST);
@@ -192,6 +201,7 @@ void Renderer::draw(const Picture& picture, int width, int height) {
     gl.UseProgram(gl.mesh);
     gl.Uniform4f(gl.at(gl.mesh, "projection"), 2 * FOCAL * scale / w, -2 * FOCAL * scale / h, 2 * (left + CENTER_X * scale) / w - 1,
                  1 - 2 * (top + CENTER_Y * scale) / h);
+    gl.Uniform2f(gl.at(gl.mesh, "fade"), fade_start, fade_end);
     gl.Uniform2f(gl.at(gl.mesh, "depth"), (FAR + NEAR) / (FAR - NEAR), -2 * FAR * NEAR / (FAR - NEAR));
     gl.BufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh_.size() * sizeof(Vertex)), mesh_.data(), GL_STREAM_DRAW);
     gl.DrawArrays(GL_TRIANGLES, 0, GLsizei(mesh_.size()));

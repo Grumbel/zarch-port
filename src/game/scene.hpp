@@ -53,6 +53,7 @@ struct Object {
   Position at;
   Vec3 speed;  // per picture of the game
   Matrix rotation;
+  bool ship = false;  // the camera follows it
 };
 struct Particle {
   Position at;

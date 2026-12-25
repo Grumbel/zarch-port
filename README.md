@@ -46,8 +46,9 @@ the more the ship tilts. `--mouse-speed` changes how far the mouse has to move.
 The landscape and everything in it are drawn with OpenGL 3.3 (or OpenGL ES 3.0) at the
 resolution of the window, and move smoothly between the pictures of the game.
 
-- `--rows 40` shows the land up to the horizon; the original stops after 9 rows of tiles
-- `--original-motion` leaves the movement out; this also shows the game 75 ms earlier
+- `--rows 120` shows the land up to the horizon, up to 240 are possible; the original
+  stops after 9 rows of tiles. After 128 rows the world, which is round, begins to repeat.
+- `--original-motion` leaves the movement out; this also shows the game about 80 ms earlier
 - `--original` starts with the original's graphics; F10 changes at any time
 
 See [docs/graphics.md](docs/graphics.md).

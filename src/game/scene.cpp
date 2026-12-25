@@ -10,7 +10,7 @@ namespace game {
 namespace {
 
 constexpr float SAME = 0.75f;  // tiles between where an object was and should have been
-constexpr float JUMP = 4;      // farther than anything moves in one picture
+constexpr float JUMP = 8;      // the ship reaches about 4 tiles per picture
 
 Vec3 mix(Vec3 a, Vec3 b, float t) { return a + (b - a) * t; }
 Vec3 unit(Vec3 v) {
@@ -48,10 +48,20 @@ Scene between(const Scene& from, const Scene& to, float part) {
     if (near(from.turning[i], to.turning[i])) out.turning[i] = mix(from.turning[i], to.turning[i], part);
 
   for (Object& object : out.objects) {
+    if (object.ship) {  // fast, but always in the same place before the eye
+      for (const Object& o : from.objects) {
+        if (!o.ship) continue;
+        object.at = out.eye + mix(o.at - from.eye, object.at - to.eye, part);
+        if (near(o.rotation, object.rotation)) object.rotation = mix(o.rotation, object.rotation, part);
+        break;
+      }
+      continue;
+    }
     const Position expected = object.at + object.speed * -1;
     const Object* before = nullptr;
     float best = SAME * SAME;
     for (const Object& o : from.objects) {
+      if (o.ship) continue;
       const Vec3 d = o.at - expected;
       if (dot(d, d) < best) { best = dot(d, d); before = &o; }
     }

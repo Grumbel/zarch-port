@@ -59,7 +59,7 @@ void usage(FILE* out) {
           "  --original         start with the original's graphics, not OpenGL (toggle: F10)\n"
           "  --original-motion  OpenGL shows only the moments that the game draws, about 13\n"
           "                     per second, and not the movement between them\n"
-          "  --rows N           rows of tiles that OpenGL draws (9-60; the original has 9)\n"
+          "  --rows N           rows of tiles that OpenGL draws (9-240; the original has 9)\n"
           "\n"
           "Testing:\n"
           "  --headless         no window and no sound, as fast as possible\n"
@@ -97,7 +97,7 @@ bool parse(int argc, char** argv, Options& opt) {
     else if (a == "--offscreen") opt.offscreen = true;
     else if (a == "--original") opt.original = true;
     else if (a == "--original-motion") opt.motion = false;
-    else if (a == "--rows") opt.rows = int(number(9, 60));
+    else if (a == "--rows") opt.rows = int(number(9, 240));
     else if (a == "--script") opt.script = value();
     else if (a == "--frames") opt.frames = long(number(0, 1e9));
     else if (a == "--wav") opt.wav = value();

@@ -33,6 +33,7 @@ constexpr uint32_t DISH = 0x118AC, BOMB = 0xEF7C, MISSILE = 0x113E8;
 constexpr uint32_t EYE_TO_CAMERA = 0x13000000;
 constexpr uint32_t IS_MODEL = 0x40000, IS_MISSILE = 0x80000;  // particles
 constexpr size_t MAX_PARTICLES = 0x1F0;
+constexpr size_t KEPT = 8;     // pictures
 constexpr double LONGEST = 15;  // frames; if a picture takes longer, the game stood still
 
 Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
@@ -72,7 +73,7 @@ void Capture::called(uint32_t address) {
       if (from != FROM_SHIP && from != FROM_TITLE) break;  // buildings are in the map, the others follow below
       if (from == FROM_TITLE) next_ = {};
       const Position eye = from == FROM_TITLE ? Position{} : Position{m_.memory.read32(CAMERA), m_.memory.read32(CAMERA + 4), m_.memory.read32(CAMERA + 8) - EYE_TO_CAMERA};
-      object({eye.x + r[0], eye.y + r[1], eye.z + r[2]}, {}, r[3]);
+      object({eye.x + r[0], eye.y + r[1], eye.z + r[2]}, {}, r[3], true);
       found_ = true;
       break;
     }
@@ -105,8 +106,8 @@ void Capture::called(uint32_t address) {
 
 int Capture::drawn_bank() { return m_.memory.read32(DRAWN_BANK) >= SECOND_BANK; }
 
-void Capture::object(Position at, Vec3 speed, uint32_t matrix_address) {
-  if (const Model* mesh = model(m_.memory.read32(MODEL))) next_.objects.push_back({mesh, at, speed, matrix(matrix_address)});
+void Capture::object(Position at, Vec3 speed, uint32_t matrix_address, bool ship) {
+  if (const Model* mesh = model(m_.memory.read32(MODEL))) next_.objects.push_back({mesh, at, speed, matrix(matrix_address), ship});
 }
 
 // The picture is complete.
@@ -125,7 +126,7 @@ void Capture::finish() {
       const Vec3 speed = vector(p + 0xC, TILE);
       if (kind & IS_MODEL) {
         const bool missile = kind & IS_MISSILE;
-        if (const Model* mesh = model(missile ? MISSILE : BOMB)) next_.objects.push_back({mesh, position(p), speed, matrix(missile ? MISSILE_MATRIX : BOMB_MATRIX)});
+        if (const Model* mesh = model(missile ? MISSILE : BOMB)) next_.objects.push_back({mesh, position(p), speed, matrix(missile ? MISSILE_MATRIX : BOMB_MATRIX), false});
       } else {
         next_.particles.push_back({position(p), speed, m_.color(uint8_t(kind))});
       }
@@ -134,21 +135,27 @@ void Capture::finish() {
   auto shot = std::make_shared<Shot>();
   shot->scene = std::move(next_);
   shot->time = m_.now();
-  if (last_ && shot->time - last_->time < LONGEST) {
-    auto before = std::make_shared<Shot>(*last_);
-    before->before = nullptr;
-    shot->before = before;
-  }
-  last_ = shot;
+  if (!last_.empty() && shot->time - last_.back()->time >= LONGEST) last_.clear();
+  last_.push_back(shot);
+  if (last_.size() > KEPT) last_.pop_front();
+  // Pictures take different times. The delay is that of the slowest of the last ones,
+  // so that the next is there when it is needed, and changes too slowly to be seen.
+  double slowest = 0;
+  for (size_t i = 1; i < last_.size(); ++i) slowest = std::max(slowest, last_[i]->time - last_[i - 1]->time);
+  delay_ = last_.size() < 3 ? slowest : delay_ + std::clamp(slowest - delay_, -0.1, 0.1);
   banks_[size_t(drawn_bank())] = shot;
 }
 
 std::optional<Scene> Capture::scene(double time, bool motion) const {
   const Shot* shot = banks_[size_t(m_.shown_bank())].get();
   if (!shot) return std::nullopt;
-  if (!motion || !shot->before) return shot->scene;
-  const double part = (time - shot->time) / std::max(shot->time - shot->before->time, 0.01);
-  return between(shot->before->scene, shot->scene, float(std::clamp(part, 0.0, 1.0)));
+  if (!motion || shot != last_.back().get()) return shot->scene;
+  time -= delay_;
+  size_t next = 0;
+  while (next + 1 < last_.size() && last_[next]->time < time) ++next;
+  if (next == 0) return last_[0]->scene;
+  const double start = last_[next - 1]->time, length = std::max(last_[next]->time - start, 0.01);
+  return between(last_[next - 1]->scene, last_[next]->scene, float(std::clamp((time - start) / length, 0.0, 1.0)));
 }
 
 // ---- the game's data --------------------------------------------------------

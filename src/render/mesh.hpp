@@ -21,6 +21,7 @@ struct Vertex {
 // ahead and 6 to each side.
 struct Extent {
   float near_edge = 9, far_edge = 18, side = 6;
+  float spread = 0;  // if not 0, only what is within `spread` * z + 2 to each side
 };
 
 void build(const game::Scene& scene, const game::World& world, const Extent& extent, std::vector<Vertex>& out);

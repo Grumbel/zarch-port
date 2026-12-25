@@ -10,6 +10,7 @@
 #include "game/scene.hpp"
 
 #include <array>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -23,7 +24,7 @@ public:
   Capture(const Capture&) = delete;
 
   // The scene behind the picture that is shown, if it has one. `time` is in frames;
-  // with `motion` it is on the way from the game's last picture to this one.
+  // with `motion` it is a little earlier, between two pictures of the game.
   std::optional<Scene> scene(double time, bool motion) const;
   const World& world() const { return world_; }
 
@@ -31,11 +32,10 @@ private:
   struct Shot {
     Scene scene;
     double time = 0;
-    std::shared_ptr<const Shot> before;
   };
 
   void called(uint32_t address);
-  void object(Position at, Vec3 speed, uint32_t matrix);
+  void object(Position at, Vec3 speed, uint32_t matrix, bool ship = false);
   void finish();
   void read_world();
   const Model* model(uint32_t address);
@@ -50,7 +50,8 @@ private:
   Scene next_;
   bool found_ = false;  // something for it
   std::array<std::shared_ptr<const Shot>, 2> banks_;
-  std::shared_ptr<const Shot> last_;
+  std::deque<std::shared_ptr<const Shot>> last_;  // the newest at the end, without gaps
+  double delay_ = 0;  // frames; a bit more than the time between two pictures
 };
 
 }  // namespace game

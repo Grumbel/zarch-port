@@ -56,6 +56,16 @@ int main() {
   far.eye.x += tiles(50);
   expect("no movement after a jump", between(a, far, 0.5f).eye.x == far.eye.x);
 
+  // As fast as the ship can be, next to an enemy.
+  game::Scene c = b, d = b;
+  c.objects = {{&square, c.eye + game::Vec3{0, 1, 14}, {}, {}, true}};
+  d.eye = c.eye + game::Vec3{4, 0, 2};
+  d.objects = {{&square, d.eye + game::Vec3{0.2f, 1, 14}, {}, {}, false}, {&square, d.eye + game::Vec3{0, 1.5f, 14}, {}, {}, true}};
+  for (const float part : {0.0f, 0.3f, 0.9f}) {
+    const game::Scene s = between(c, d, part);
+    expect("the ship stays before the eye", close(s.objects[1].at - s.eye, {0, 1 + part / 2, 14}));
+  }
+
   // Hills of up to one tile.
   game::World world;
   world.heights.resize(256 * 256);

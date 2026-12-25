@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace render {
 
@@ -63,6 +64,7 @@ public:
   }
 
 private:
+  static constexpr float SHADOWS_END = 70;  // farther ones are too flat to be seen
   static constexpr float GROUND = 0, SHADOW = 1, THINGS = 2;
 
   // Corners of the tiles, counted from the one below the eye.
@@ -74,6 +76,13 @@ private:
   int last_x() const { return int(std::ceil(x_ + e_.side)) - 1; }
   int first_z() const { return int(std::floor(z_ + e_.near_edge)); }
   int last_z() const { return int(std::ceil(z_ + e_.far_edge)) - 1; }
+
+  // Tiles of a row that can be seen.
+  std::pair<int, int> columns(int z) const {
+    if (e_.spread == 0) return {first_x(), last_x()};
+    const float side = std::min(e_.side, e_.spread * std::max(float(z + 1) - z_, 0.0f) + 2);
+    return {int(std::floor(x_ - side)), int(std::ceil(x_ + side)) - 1};
+  }
 
   // Distance for the light: around the ship as in the original, from there on it
   // always gets as dark at the far edge as there.
@@ -118,9 +127,13 @@ private:
   }
 
   void ground() {
-    for (int z = first_z(); z <= last_z(); ++z)
-      for (int x = first_x(); x <= last_x(); ++x) {
-        const Vec3 nl = corner(x, z), nr = corner(x + 1, z), fl = corner(x, z + 1), fr = corner(x + 1, z + 1);
+    for (int z = first_z(); z <= last_z(); ++z) {
+      const auto [first, last] = columns(z);
+      Vec3 nr = corner(first, z), fr = corner(first, z + 1);
+      for (int x = first; x <= last; ++x) {
+        const Vec3 nl = nr, fl = fr;
+        nr = corner(x + 1, z);
+        fr = corner(x + 1, z + 1);
         const Color c = tile_color(x, z);
         const bool inside = nl.x >= -e_.side && nr.x <= e_.side && nl.z >= e_.near_edge && fl.z <= e_.far_edge;
         for (const auto& t : {std::array{nl, nr, fr}, std::array{nl, fr, fl}}) {
@@ -129,6 +142,7 @@ private:
           polygon(polygon_, GROUND, c);
         }
       }
+    }
   }
 
   // The height below a place that is inside of a tile or at its edge.
@@ -172,7 +186,7 @@ private:
     for (const game::Face& f : model.faces) {
       const Vec3 normal = model.turns ? rotation * f.normal : f.normal;
       const Vec3 a = points_[size_t(f.corner[0])], b = points_[size_t(f.corner[1])], c = points_[size_t(f.corner[2])];
-      if (model.shadow && scene_.ground && (!model.turns || normal.y <= 0)) shadow(a, b, c);
+      if (model.shadow && scene_.ground && at.z < SHADOWS_END && (!model.turns || normal.y <= 0)) shadow(a, b, c);
       if (model.turns && dot(normal, a) > 0) continue;
       const float light = (1 - normal.y) * 8 + std::clamp(-normal.x * 8, 0.0f, 1.0f) - distance(at.z) / 2;
       const Color color = lit({f.color[0], f.color[1], f.color[2]}, light);
@@ -182,8 +196,9 @@ private:
 
   void buildings() {
     const std::vector<uint8_t>& map = *scene_.map;
-    for (int z = first_z(); z <= last_z() + 1; ++z)
-      for (int x = first_x(); x <= last_x() + 1; ++x) {
+    for (int z = first_z(); z <= last_z() + 1; ++z) {
+      const auto [first, last] = columns(z);
+      for (int x = first; x <= last + 1; ++x) {
         const uint8_t kind = map[size_t(((int(scene_.eye.z >> 24) + z) & 255) * 256 + ((int(scene_.eye.x >> 24) + x) & 255))];
         if (!(kind & 0x1F)) continue;
         Vec3 at = corner(x, z);
@@ -194,6 +209,7 @@ private:
         at.y -= 1.5f;
         object(*world_.dish, at, scene_.turning[2]);
       }
+    }
   }
 
   void particle(const game::Particle& p) {
