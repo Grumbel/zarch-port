@@ -95,6 +95,11 @@ cat > pad-demo.txt <<EOF
 +150 shot pad-demo-over.ppm
 +1 quit
 EOF
+# The same flight with OpenGL, which must not change the game.
+sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/; s/fly\.ram/gl-fly.ram/' fly.txt > gl-fly.txt
+sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/' demo.txt > gl-demo.txt
+sed 's/shot \(.*\)\.ppm/view gl-\1.ppm/' score.txt > gl-score.txt
+gl() { "$exe" --offscreen --verbose --script "$1.txt" "$disk" 2> "$1.log" || echo "no pictures of OpenGL: $(cat "$1.log")"; }
 run() { "$exe" --headless --verbose --script "$1.txt" --wav "$2.wav" "$disk" 2> "$2.log"; }
 run demo demo & a=$!
 run fly fly & b=$!
@@ -102,6 +107,11 @@ run score score & c=$!
 run pad pad & d=$!
 run pad-demo pad-demo & e=$!
 wait $a; wait $b; wait $c; wait $d; wait $e
+gl gl-fly & a=$!
+gl gl-demo & b=$!
+gl gl-score & c=$!
+wait $a; wait $b; wait $c
+[ ! -e gl-fly.ram ] || cmp fly.ram gl-fly.ram
 mv fly.ram fly-first.ram
 run fly fly-again
 cmp fly.ram fly-first.ram

@@ -4,9 +4,11 @@
 // SDL3 front end.
 #include "acorn/adfs.hpp"
 #include "acorn/machine.hpp"
+#include "game/capture.hpp"
 #include "game/pad.hpp"
 #include "gamepad.hpp"
 #include "keymap.hpp"
+#include "render/renderer.hpp"
 #include "script.hpp"
 
 #include <SDL3/SDL.h>
@@ -19,6 +21,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,7 +38,8 @@ struct Options {
   int scale = 3;
   long frames = -1;
   double cpu_speed = 1, mouse_speed = 1, stick_tilt = 90;
-  bool fullscreen = false, headless = false, verbose = false, smooth = false;
+  int rows = 9;
+  bool fullscreen = false, headless = false, offscreen = false, verbose = false, smooth = false, original = false, motion = true;
 };
 
 void usage(FILE* out) {
@@ -52,9 +56,14 @@ void usage(FILE* out) {
           "  --scale N          window size, N x 320x256 (default 3)\n"
           "  --fullscreen       start in full screen (toggle: F11 or Alt+Return)\n"
           "  --smooth           smooth the enlarged picture\n"
+          "  --original         start with the original's graphics, not OpenGL (toggle: F10)\n"
+          "  --original-motion  OpenGL shows only the moments that the game draws, about 13\n"
+          "                     per second, and not the movement between them\n"
+          "  --rows N           rows of tiles that OpenGL draws (9-60; the original has 9)\n"
           "\n"
           "Testing:\n"
           "  --headless         no window and no sound, as fast as possible\n"
+          "  --offscreen        the same, but with OpenGL\n"
           "  --script FILE      play back scripted input (see src/script.hpp)\n"
           "  --frames N         quit after N frames\n"
           "  --wav FILE         record the sound\n"
@@ -85,6 +94,10 @@ bool parse(int argc, char** argv, Options& opt) {
     else if (a == "--fullscreen") opt.fullscreen = true;
     else if (a == "--smooth") opt.smooth = true;
     else if (a == "--headless") opt.headless = true;
+    else if (a == "--offscreen") opt.offscreen = true;
+    else if (a == "--original") opt.original = true;
+    else if (a == "--original-motion") opt.motion = false;
+    else if (a == "--rows") opt.rows = int(number(9, 60));
     else if (a == "--script") opt.script = value();
     else if (a == "--frames") opt.frames = long(number(0, 1e9));
     else if (a == "--wav") opt.wav = value();
@@ -156,6 +169,8 @@ public:
     if (opt_.headless) return;
     gamepad_.reset();
     if (audio_) SDL_DestroyAudioStream(audio_);
+    gl_renderer_.reset();
+    if (gl_) SDL_GL_DestroyContext(gl_);
     if (texture_) SDL_DestroyTexture(texture_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
@@ -176,16 +191,12 @@ public:
     if (opt_.headless) return true;
 
     SDL_SetAppMetadata("Zarch", nullptr, "zarch");
+    if (opt_.offscreen) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     if (!SDL_Init(SDL_INIT_VIDEO)) return sdl_error("SDL_Init");
     const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (opt_.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
-    window_ = SDL_CreateWindow("Zarch", Machine::WIDTH * opt_.scale, Machine::HEIGHT * opt_.scale, flags);
-    if (!window_) return sdl_error("SDL_CreateWindow");
-    renderer_ = SDL_CreateRenderer(window_, nullptr);
-    if (!renderer_) return sdl_error("SDL_CreateRenderer");
-    texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, Machine::WIDTH, Machine::HEIGHT);
-    if (!texture_) return sdl_error("SDL_CreateTexture");
-    SDL_SetTextureScaleMode(texture_, opt_.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-    SDL_SetRenderLogicalPresentation(renderer_, Machine::WIDTH, Machine::HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    if (open_gl(flags)) capture_ = std::make_unique<game::Capture>(m_);
+    else if (opt_.offscreen || !open_plain(flags)) return false;
+    if (opt_.offscreen) return true;
     grab(opt_.fullscreen);
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "zarch: no gamepads: %s\n", SDL_GetError());
 
@@ -200,7 +211,7 @@ public:
   int run() {
     while (!quit_ && !m_.halted()) {
       run_script();
-      if (!opt_.headless) {
+      if (interactive()) {
         poll_events();
         gamepad_->poll();
       }
@@ -209,10 +220,15 @@ public:
       m_.run_frame();
       report();
       wav_.add(m_.audio());
-      if (!opt_.headless) {
-        present();
+      if (interactive()) {
         play();
-        pace();
+        next_frame_ += Machine::FRAME_US * 1000ull;
+        if (const Uint64 now = SDL_GetTicksNS(); now > next_frame_ + 100'000'000) next_frame_ = now;  // too slow: do not catch up
+        if (gl_) show_until_next_frame();
+        else {
+          present();
+          if (const Uint64 now = SDL_GetTicksNS(); now < next_frame_) SDL_DelayPrecise(next_frame_ - now);
+        }
       }
       if (opt_.frames >= 0 && m_.frame_count() >= uint64_t(opt_.frames)) break;
     }
@@ -221,6 +237,54 @@ public:
   }
 
 private:
+  bool interactive() const { return !opt_.headless && !opt_.offscreen; }
+
+  // A window with OpenGL 3.3, or OpenGL ES 3.0; false if there is neither.
+  bool open_gl(SDL_WindowFlags flags) {
+    struct Try { int profile, major, minor, samples; };
+    std::string error;
+    for (const Try& t : {Try{SDL_GL_CONTEXT_PROFILE_CORE, 3, 3, 8}, Try{SDL_GL_CONTEXT_PROFILE_CORE, 3, 3, 4}, Try{SDL_GL_CONTEXT_PROFILE_CORE, 3, 3, 0},
+                         Try{SDL_GL_CONTEXT_PROFILE_ES, 3, 0, 4}, Try{SDL_GL_CONTEXT_PROFILE_ES, 3, 0, 0}}) {
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, t.profile);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, t.major);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, t.minor);
+      SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, t.samples > 0);
+      SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, t.samples);
+      SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+      window_ = SDL_CreateWindow("Zarch", Machine::WIDTH * opt_.scale, Machine::HEIGHT * opt_.scale, flags | SDL_WINDOW_OPENGL);
+      gl_ = window_ ? SDL_GL_CreateContext(window_) : nullptr;
+      if (gl_) {
+        gl_renderer_ = std::make_unique<render::Renderer>();
+        error = gl_renderer_->init();
+        if (error.empty()) {
+          SDL_GL_SetSwapInterval(1);
+          return true;
+        }
+        gl_renderer_.reset();
+        SDL_GL_DestroyContext(gl_);
+        gl_ = nullptr;
+      } else {
+        error = SDL_GetError();
+      }
+      if (window_) SDL_DestroyWindow(window_);
+      window_ = nullptr;
+    }
+    fprintf(stderr, "zarch: no OpenGL, only the original's graphics: %s\n", error.c_str());
+    return false;
+  }
+
+  bool open_plain(SDL_WindowFlags flags) {
+    window_ = SDL_CreateWindow("Zarch", Machine::WIDTH * opt_.scale, Machine::HEIGHT * opt_.scale, flags);
+    if (!window_) return sdl_error("SDL_CreateWindow");
+    renderer_ = SDL_CreateRenderer(window_, nullptr);
+    if (!renderer_) return sdl_error("SDL_CreateRenderer");
+    texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, Machine::WIDTH, Machine::HEIGHT);
+    if (!texture_) return sdl_error("SDL_CreateTexture");
+    SDL_SetTextureScaleMode(texture_, opt_.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    SDL_SetRenderLogicalPresentation(renderer_, Machine::WIDTH, Machine::HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    return true;
+  }
+
   bool sdl_error(const char* what) {
     fprintf(stderr, "zarch: %s: %s\n", what, SDL_GetError());
     return false;
@@ -259,19 +323,40 @@ private:
     SDL_PutAudioStreamData(audio_, m_.audio().data(), int(m_.audio().size() * 2));
   }
 
-  void pace() {
-    next_frame_ += Machine::FRAME_US * 1000ull;
-    const Uint64 now = SDL_GetTicksNS();
-    if (now > next_frame_ + 100'000'000) next_frame_ = now;  // too slow: do not catch up
-    else if (now < next_frame_) SDL_DelayPrecise(next_frame_ - now);
+  // As often as the display does, whatever the rhythm of the game.
+  void show_until_next_frame() {
+    constexpr Uint64 SHORTEST = 2'000'000;  // if the display does not wait
+    do {
+      const Uint64 start = SDL_GetTicksNS();
+      constexpr double FRAME_NS = Machine::FRAME_US * 1000.0;
+      const double left = start < next_frame_ ? std::min(1.0, double(next_frame_ - start) / FRAME_NS) : 0;
+      draw_gl(double(m_.frame_count()) - left);
+      SDL_GL_SwapWindow(window_);
+      if (const Uint64 now = SDL_GetTicksNS(); now < start + SHORTEST) SDL_DelayPrecise(std::min(start + SHORTEST, std::max(now, next_frame_)) - now);
+    } while (SDL_GetTicksNS() < next_frame_);
   }
 
-  bool write_ppm(const std::string& path) {
-    m_.render(pixels_.data());
+  void draw_gl(double time) {
+    const std::optional<game::Scene> scene = original_ ? std::nullopt : capture_->scene(time, opt_.motion);
+    m_.render(pixels_.data(), scene.has_value());
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(window_, &width, &height);
+    gl_renderer_->draw({pixels_.data(), opt_.smooth, scene ? &*scene : nullptr, &capture_->world(), opt_.rows}, width, height);
+  }
+
+  static bool write_ppm(const std::string& path, const std::vector<uint32_t>& pixels, int width, int height) {
     std::ofstream out(path, std::ios::binary);
-    out << "P6\n" << Machine::WIDTH << " " << Machine::HEIGHT << "\n255\n";
-    for (uint32_t c : pixels_) out.put(char(c >> 16)).put(char(c >> 8)).put(char(c));
+    out << "P6\n" << width << " " << height << "\n255\n";
+    for (uint32_t c : pixels) out.put(char(c >> 16)).put(char(c >> 8)).put(char(c));
     return bool(out.flush());
+  }
+
+  bool write_view(const std::string& path) {
+    if (!gl_) return false;
+    draw_gl(double(m_.frame_count()));
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(window_, &width, &height);
+    return write_ppm(path, gl_renderer_->read_pixels(width, height), width, height);
   }
 
   // ---- input ----------------------------------------------------------------
@@ -313,6 +398,7 @@ private:
       if (!key.repeat) SDL_SetWindowFullscreen(window_, !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN));
       return;
     }
+    if (key.scancode == SDL_SCANCODE_F10) { if (!key.repeat) original_ = !original_; return; }
     if (key.scancode == SDL_SCANCODE_F12) { grab(false); return; }
     m_.key(inkey_number(key.scancode), true);
     if (const uint8_t c = typed_character(key.scancode, key.mod)) m_.type(c);
@@ -357,7 +443,10 @@ private:
       if (b == game::PadButton::Count) return false;
       pad_.button(b, number(1) != 0);
     } else if (e.cmd == "shot") {
-      return write_ppm(arg(0));
+      m_.render(pixels_.data());
+      return write_ppm(arg(0), pixels_, Machine::WIDTH, Machine::HEIGHT);
+    } else if (e.cmd == "view") {
+      return write_view(arg(0));
     } else if (e.cmd == "ram") {
       std::ofstream out(arg(0), std::ios::binary);
       out.write(reinterpret_cast<const char*>(m_.memory.ram.data()), std::streamsize(m_.memory.ram.size()));
@@ -379,7 +468,10 @@ private:
   game::Pad pad_;
   std::unique_ptr<Gamepad> gamepad_;
   SDL_Window* window_ = nullptr;
-  SDL_Renderer* renderer_ = nullptr;
+  SDL_GLContext gl_ = nullptr;
+  std::unique_ptr<render::Renderer> gl_renderer_;
+  std::unique_ptr<game::Capture> capture_;  // with OpenGL
+  SDL_Renderer* renderer_ = nullptr;       // without it
   SDL_Texture* texture_ = nullptr;
   SDL_AudioStream* audio_ = nullptr;
   std::vector<uint32_t> pixels_;
@@ -389,6 +481,7 @@ private:
   size_t script_pos_ = 0;
   Uint64 next_frame_ = 0;
   uint64_t faults_ = 0;
+  bool original_ = opt_.original;
   bool grabbed_ = false, quit_ = false, failed_ = false;
 };
 

@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -45,10 +46,20 @@ public:
   void set_cpu_speed(double times) { cpu_speed_ = times; }
 
   // XRGB pixels.
-  void render(uint32_t* out) const;
+  void render(uint32_t* out) const { render(out, false); }
   const std::vector<int16_t>& audio() const { return audio_; }  // of the last frame
 
+  uint32_t color(uint8_t pixel) const { return palette_[pixel]; }  // XRGB
+
+  // The bank that is shown. Pixels of layer 0 become transparent (0) on demand.
+  int shown_bank() const { return vdu_.show_bank; }
+  void render(uint32_t* out, bool transparent) const;
+
+  // Calls `call` before the instruction at one of these addresses is executed.
+  void watch(const std::vector<uint32_t>& addresses, std::function<void(uint32_t)> call);
+
   uint64_t frame_count() const { return frame_; }
+  double now() const;  // the same, with the part of the frame that has passed
   bool halted() const { return halted_; }
   const std::string& message() const { return message_; }  // why it halted
   std::string state() const;
@@ -80,6 +91,10 @@ private:
   double mouse_x_ = 640, mouse_y_ = 512;
   std::array<uint32_t, SOURCES> buttons_{};
   double cpu_speed_ = 1, cycle_budget_ = 0;
+  double slice_us_ = 0;  // what run_cpu() is doing, until the cycle slice_end_
+  int64_t slice_end_ = 0;
+  std::vector<uint8_t> watched_;  // by address / 4; empty if there is nothing
+  std::function<void(uint32_t)> on_watch_;
   uint64_t frame_ = 0, wait_until_ = 0;
   int time_us_ = 0, sound_due_us_ = 0;  // within the frame
   uint32_t line_length_ = 0;

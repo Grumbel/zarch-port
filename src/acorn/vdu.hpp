@@ -15,7 +15,8 @@ class Vdu {
 public:
   static constexpr int WIDTH = 320, HEIGHT = 256, BANK = WIDTH * HEIGHT;
 
-  explicit Vdu(std::vector<uint8_t>& screen);
+  // Marks what it draws with 1 in `layers`, which is as large as the screen.
+  Vdu(std::vector<uint8_t>& screen, std::vector<uint8_t>& layers);
 
   void write(uint8_t c);
 
@@ -39,7 +40,11 @@ private:
   void set_mode(uint8_t mode);
   uint8_t* row_pointer(int py) { return &screen_[size_t(write_bank * BANK + py * WIDTH)]; }
 
+  void put(uint8_t* at, uint8_t color) { *at = color; layers_[size_t(at - screen_.data())] = 1; }
+  void fill(uint8_t* at, int count, uint8_t color) { for (int i = 0; i < count; ++i) put(at + i, color); }
+
   std::vector<uint8_t>& screen_;
+  std::vector<uint8_t>& layers_;
   std::array<std::array<uint8_t, 8>, 256> font_{};
   uint8_t queue_[10] = {};
   int queued_ = 0, wanted_ = 0;

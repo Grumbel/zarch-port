@@ -25,11 +25,17 @@ add_library(acorn STATIC
 target_include_directories(acorn PUBLIC src)
 target_compile_options(acorn PRIVATE -Wall -Wextra)
 
-add_library(game STATIC src/game/pad.cpp)
+add_library(game STATIC
+  src/game/capture.cpp
+  src/game/pad.cpp
+  src/game/scene.cpp
+  src/render/mesh.cpp)
 target_compile_options(game PRIVATE -Wall -Wextra)
 target_link_libraries(game PUBLIC acorn)
 
-add_executable(zarch src/main.cpp)
+add_executable(zarch
+  src/main.cpp
+  src/render/renderer.cpp)
 target_compile_options(zarch PRIVATE -Wall -Wextra)
 target_link_libraries(zarch PRIVATE game SDL3::SDL3)
 
@@ -43,6 +49,10 @@ if(BUILD_TESTING)
   add_executable(gamepad_test tests/gamepad_test.cpp)
   target_link_libraries(gamepad_test PRIVATE game SDL3::SDL3)
   add_test(NAME gamepad COMMAND gamepad_test)
+
+  add_executable(scene_test tests/scene_test.cpp)
+  target_link_libraries(scene_test PRIVATE game)
+  add_test(NAME scene COMMAND scene_test)
 
   # Compares random instructions with Unicorn (QEMU): build/cpu_fuzz [COUNT]
   find_path(UNICORN_INCLUDE unicorn/unicorn.h)

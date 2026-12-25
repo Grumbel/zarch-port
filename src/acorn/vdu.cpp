@@ -34,7 +34,7 @@ int16_t coordinate(const uint8_t* p) { return int16_t(p[0] | p[1] << 8); }
 
 }  // namespace
 
-Vdu::Vdu(std::vector<uint8_t>& screen) : screen_(screen) {
+Vdu::Vdu(std::vector<uint8_t>& screen, std::vector<uint8_t>& layers) : screen_(screen), layers_(layers) {
   for (size_t i = 0; i < std::size(SYSTEM_FONT); ++i) std::copy_n(SYSTEM_FONT[i], 8, font_[i + 32].begin());
 }
 
@@ -79,7 +79,7 @@ void Vdu::execute(const uint8_t* q) {
       else x_ = 0;
       break;
     case 12: case 16:
-      std::fill_n(row_pointer(0), BANK, q[0] == 16 || at_graphics_ ? graphics_back_ : text_back_);
+      fill(row_pointer(0), BANK, q[0] == 16 || at_graphics_ ? graphics_back_ : text_back_);
       if (q[0] == 16) break;
       [[fallthrough]];
     case 30:
@@ -120,7 +120,7 @@ void Vdu::set_mode(uint8_t mode) {
   text_back_ = graphics_back_ = 0;
   at_graphics_ = false;
   x_ = y_ = gx_ = gy_ = 0;
-  std::fill_n(row_pointer(0), BANK, 0);
+  fill(row_pointer(0), BANK, 0);
 }
 
 void Vdu::define(const uint8_t* q) {
@@ -139,7 +139,9 @@ void Vdu::line_down() {
   if (y_ < ROWS - 1) { ++y_; return; }
   uint8_t* top = row_pointer(0);
   std::copy(top + 8 * WIDTH, top + BANK, top);
-  std::fill_n(top + BANK - 8 * WIDTH, 8 * WIDTH, text_back_);
+  uint8_t* layer = &layers_[size_t(top - screen_.data())];
+  std::copy(layer + 8 * WIDTH, layer + BANK, layer);
+  fill(top + BANK - 8 * WIDTH, 8 * WIDTH, text_back_);
 }
 
 void Vdu::character(uint8_t c) {
@@ -149,7 +151,7 @@ void Vdu::character(uint8_t c) {
       gx_ -= 8 * UNITS;
       for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x)
-          if (px - 8 + x >= 0 && px - 8 + x < WIDTH && py + y >= 0 && py + y < HEIGHT) row_pointer(py + y)[px - 8 + x] = graphics_back_;
+          if (px - 8 + x >= 0 && px - 8 + x < WIDTH && py + y >= 0 && py + y < HEIGHT) put(row_pointer(py + y) + px - 8 + x, graphics_back_);
       return;
     }
     draw(c, px, py, graphics_, -1);
@@ -171,8 +173,8 @@ void Vdu::draw(uint8_t c, int px, int py, uint8_t color, int background) {
     uint8_t* row = row_pointer(py + y);
     for (int x = 0; x < 8; ++x) {
       if (px + x < 0 || px + x >= WIDTH) continue;
-      if (font_[c][size_t(y)] << x & 0x80) row[px + x] = color;
-      else if (background >= 0) row[px + x] = uint8_t(background);
+      if (font_[c][size_t(y)] << x & 0x80) put(row + px + x, color);
+      else if (background >= 0) put(row + px + x, uint8_t(background));
     }
   }
 }

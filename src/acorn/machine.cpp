@@ -25,7 +25,7 @@ constexpr uint32_t BANK_SELECT_CURRENT = 0;
 
 }  // namespace
 
-Machine::Machine() : cpu(memory, *this), vdu_(memory.screen) {
+Machine::Machine() : cpu(memory, *this), vdu_(memory.screen, memory.layers) {
   // BGGR from the upper half of the pixel, the rest from the standard palette:
   // blue, red and two bits for all colors.
   for (uint32_t i = 0; i < 256; ++i) {
@@ -96,7 +96,10 @@ void Machine::run_frame() {
 void Machine::run_cpu(double microseconds) {
   cycle_budget_ += microseconds * CYCLES_PER_US * cpu_speed_;
   const int64_t end = int64_t(cycle_budget_);
+  slice_us_ = microseconds;
+  slice_end_ = end;
   while (!halted_ && cpu.cycles < end) {
+    if (!watched_.empty() && cpu.r[15] < arm::Memory::RAM_SIZE && watched_[cpu.r[15] / 4]) on_watch_(cpu.r[15]);
     if (cpu.step()) continue;
     if (!cpu.undefined) { cpu.cycles = end; break; }  // a call that waits
     char text[80];
@@ -105,6 +108,19 @@ void Machine::run_cpu(double microseconds) {
   }
   cycle_budget_ -= double(end);
   cpu.cycles -= end;
+  slice_us_ = 0;
+  slice_end_ = cpu.cycles;
+}
+
+double Machine::now() const {
+  const double left = double(slice_end_ - cpu.cycles) / (CYCLES_PER_US * cpu_speed_);
+  return double(frame_) + std::clamp((time_us_ + slice_us_ - left) / FRAME_US, 0.0, 1.0);
+}
+
+void Machine::watch(const std::vector<uint32_t>& addresses, std::function<void(uint32_t)> call) {
+  watched_.assign(arm::Memory::RAM_SIZE / 4, 0);
+  for (uint32_t a : addresses) watched_[a / 4] = 1;
+  on_watch_ = std::move(call);
 }
 
 // ---- input ------------------------------------------------------------------
@@ -141,12 +157,13 @@ void Machine::mouse_button(Button button, bool down, Source source) {
 
 // ---- picture ----------------------------------------------------------------
 
-void Machine::render(uint32_t* out) const {
+void Machine::render(uint32_t* out, bool transparent) const {
   // Zarch shows a bank when it is complete and then draws the other one. The
   // original switched with the next vertical sync, and until then drawing was
   // visible as flicker; here the complete one is always shown.
   const uint8_t* from = &memory.screen[size_t(vdu_.show_bank * Vdu::BANK)];
-  for (int i = 0; i < Vdu::BANK; ++i) out[i] = palette_[from[i]];
+  const uint8_t* layer = &memory.layers[size_t(vdu_.show_bank * Vdu::BANK)];
+  for (int i = 0; i < Vdu::BANK; ++i) out[i] = transparent && !layer[i] ? 0 : palette_[from[i]];
   if (reading_line_ && vdu_.text_mode() && frame_ / 16 % 2 == 0)
     std::fill_n(out + (vdu_.row() * 8 + 7) * WIDTH + vdu_.column() * 8, 8, 0xFFFFFFFF);
 }

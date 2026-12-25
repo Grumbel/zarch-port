@@ -36,9 +36,23 @@ the window to let the game have the mouse.
 | sound off / on | Q / S | |
 | release the mouse | F12 | |
 | full screen | F11, Alt+Return | |
+| OpenGL / original graphics | F10 | |
 
 The ship stays level when the mouse is in the middle; the further it is from there,
 the more the ship tilts. `--mouse-speed` changes how far the mouse has to move.
+
+## Graphics
+
+The landscape and everything in it are drawn with OpenGL 3.3 (or OpenGL ES 3.0) at the
+resolution of the window, and move smoothly between the pictures of the game.
+
+- `--rows 40` shows the land up to the horizon; the original stops after 9 rows of tiles
+- `--original-motion` leaves the movement out; this also shows the game 75 ms earlier
+- `--original` starts with the original's graphics; F10 changes at any time
+
+See [docs/graphics.md](docs/graphics.md).
+
+## Gamepad
 
 The stick tilts the ship by up to 90 degrees; `--stick-tilt 180` lets it turn upside
 down, as with the mouse, and less than 90 makes it tamer. When the stick is let go, the

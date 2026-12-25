@@ -3,7 +3,7 @@
 # Zarch port
 
 Goal: port the Archimedes game Zarch to Linux. First by running the original code on
-an emulated machine, with gamepad support (done), then OpenGL 3.3 graphics, and VR (TODO.md).
+an emulated machine, with gamepad support, and with OpenGL 3.3 graphics (done), then VR (TODO.md).
 
 - `src/arm/cpu.*` - ARM2 in user mode, 26-bit, with cycle counts; memory.
 - `src/acorn/machine.*` - time, input, and the calls of RISC OS; there is no ROM.
@@ -13,10 +13,16 @@ an emulated machine, with gamepad support (done), then OpenGL 3.3 graphics, and 
 - `src/acorn/adfs.*` - reads the disk.
 - `src/game/pad.*` - what a gamepad does in Zarch; with `keymap.hpp` all input ends as
   mouse and keys. `src/gamepad.hpp` - SDL's gamepads for it.
+- `src/game/capture.*` - reads the 3D scene from the running game, which is not changed; with
+  `pad.cpp` the only places with addresses inside the game. `scene.*` - the scene and
+  movement between two of them.
+- `src/render/mesh.*` - the triangles of a scene; `renderer.*` - OpenGL.
 - `src/main.cpp` - SDL3 front end, options, scripted input (`src/script.hpp`).
+- `docs/graphics.md` - the 3D graphics of the game and how OpenGL draws them.
 - `docs/game.md` - what is known about the disk and the code.
 
 Rules:
 - Never commit disk images or extracted game data.
 - Test with `ctest --test-dir build` and `tests/smoke.sh DISK [OUTDIR]`; look at the
-  screenshots. Headless runs are deterministic and much faster than real time.
+  screenshots. Headless runs are deterministic and much faster than real time. `--offscreen`
+  is the same with OpenGL; the script command `view` saves its picture, `shot` the original's.

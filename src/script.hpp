@@ -8,6 +8,7 @@
 //   button left|middle|right <0|1>
 //   stick <x> <y> (the gamepad's, -1 to 1: right, down; kept until changed)
 //   pad <button> <0|1> (a b x y lb rb lt rt start back up down left right)
+//   view <file.ppm> (what OpenGL draws; shot: what the original draws)
 //   shot <file.ppm>   quit
 //   regs (print the processor's state)
 //   ram <file> (write the memory)
