@@ -21,22 +21,29 @@ or, with SDL3 installed:
 Press a key at the title to start; without one, the game shows its demo. Click into
 the window to let the game have the mouse.
 
-| | |
-|---|---|
-| tilt and turn the ship | mouse |
-| thrust | left button |
-| weaker thrust, to hover | middle button |
-| fire | right button |
-| homing missile | Space (in the air) |
-| smart bomb | B |
-| pause / go on | P / any other key |
-| sound off / on | Q / S |
-| end the game | Escape |
-| release the mouse | F12 |
-| full screen | F11, Alt+Return |
+| | Mouse and keyboard | Gamepad |
+|---|---|---|
+| tilt and turn the ship | mouse | left stick |
+| thrust | left button | right trigger |
+| weaker thrust, to hover | middle button | left trigger |
+| fire | right button | A, right shoulder |
+| homing missile (in the air) | Space | X, left shoulder |
+| smart bomb | B | B |
+| pause / go on | P / any other key | Start |
+| end the game | Escape | Back while paused |
+| leave the demo | Escape | Start or Back |
+| type a name | | D-pad: up and down choose a letter, right adds, left removes one; A when done |
+| sound off / on | Q / S | |
+| release the mouse | F12 | |
+| full screen | F11, Alt+Return | |
 
 The ship stays level when the mouse is in the middle; the further it is from there,
 the more the ship tilts. `--mouse-speed` changes how far the mouse has to move.
+
+The stick tilts the ship by up to 90 degrees; `--stick-tilt 180` lets it turn upside
+down, as with the mouse, and less than 90 makes it tamer. When the stick is let go, the
+ship levels out and keeps its heading. Gamepads can be plugged in at any time; the first
+one is used.
 
 ## Speed
 

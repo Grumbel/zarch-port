@@ -4,6 +4,8 @@
 // SDL3 front end.
 #include "acorn/adfs.hpp"
 #include "acorn/machine.hpp"
+#include "game/pad.hpp"
+#include "gamepad.hpp"
 #include "keymap.hpp"
 #include "script.hpp"
 
@@ -16,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,7 +34,7 @@ struct Options {
   std::string disk, script, wav;
   int scale = 3;
   long frames = -1;
-  double cpu_speed = 1, mouse_speed = 1;
+  double cpu_speed = 1, mouse_speed = 1, stick_tilt = 90;
   bool fullscreen = false, headless = false, verbose = false, smooth = false;
 };
 
@@ -44,6 +47,8 @@ void usage(FILE* out) {
           "  --cpu-speed N      N times the speed of the original's processor (0.25-16,\n"
           "                     default 1). The game runs as fast as it can draw.\n"
           "  --mouse-speed N    N times the movement of the mouse (default 1)\n"
+          "  --stick-tilt N     tilt of the ship with the gamepad's stick at its end, in degrees\n"
+          "                     (20-180, default 90)\n"
           "  --scale N          window size, N x 320x256 (default 3)\n"
           "  --fullscreen       start in full screen (toggle: F11 or Alt+Return)\n"
           "  --smooth           smooth the enlarged picture\n"
@@ -75,6 +80,7 @@ bool parse(int argc, char** argv, Options& opt) {
     if (a == "--help" || a == "-h") { usage(stdout); exit(0); }
     else if (a == "--cpu-speed") opt.cpu_speed = number(0.25, 16);
     else if (a == "--mouse-speed") opt.mouse_speed = number(0.01, 100);
+    else if (a == "--stick-tilt") opt.stick_tilt = number(20, 180);
     else if (a == "--scale") opt.scale = int(number(1, 16));
     else if (a == "--fullscreen") opt.fullscreen = true;
     else if (a == "--smooth") opt.smooth = true;
@@ -143,11 +149,12 @@ private:
 
 class Frontend {
 public:
-  Frontend(const Options& opt, Machine& machine) : opt_(opt), m_(machine), pixels_(Machine::WIDTH * Machine::HEIGHT) {}
+  Frontend(const Options& opt, Machine& machine) : opt_(opt), m_(machine), pad_(machine), gamepad_(std::make_unique<Gamepad>(pad_)), pixels_(Machine::WIDTH * Machine::HEIGHT) {}
   Frontend(const Frontend&) = delete;
 
   ~Frontend() {
     if (opt_.headless) return;
+    gamepad_.reset();
     if (audio_) SDL_DestroyAudioStream(audio_);
     if (texture_) SDL_DestroyTexture(texture_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
@@ -165,6 +172,7 @@ public:
       return false;
     }
     m_.set_cpu_speed(opt_.cpu_speed);
+    pad_.set_tilt(opt_.stick_tilt);
     if (opt_.headless) return true;
 
     SDL_SetAppMetadata("Zarch", nullptr, "zarch");
@@ -179,6 +187,7 @@ public:
     SDL_SetTextureScaleMode(texture_, opt_.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     SDL_SetRenderLogicalPresentation(renderer_, Machine::WIDTH, Machine::HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     grab(opt_.fullscreen);
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "zarch: no gamepads: %s\n", SDL_GetError());
 
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, AUDIO_RATE};
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
@@ -191,8 +200,12 @@ public:
   int run() {
     while (!quit_ && !m_.halted()) {
       run_script();
-      if (!opt_.headless) poll_events();
+      if (!opt_.headless) {
+        poll_events();
+        gamepad_->poll();
+      }
       if (quit_) break;
+      pad_.frame();
       m_.run_frame();
       report();
       wav_.add(m_.audio());
@@ -290,7 +303,7 @@ private:
           if (e.button.button == SDL_BUTTON_MIDDLE) m_.mouse_button(Machine::MENU, e.button.down);
           if (e.button.button == SDL_BUTTON_RIGHT) m_.mouse_button(Machine::ADJUST, e.button.down);
           break;
-        default: break;
+        default: gamepad_->event(e); break;
       }
     }
   }
@@ -337,6 +350,12 @@ private:
     } else if (e.cmd == "button") {
       const auto button = arg(0) == "left" ? Machine::SELECT : arg(0) == "middle" ? Machine::MENU : Machine::ADJUST;
       m_.mouse_button(button, number(1) != 0);
+    } else if (e.cmd == "stick") {
+      pad_.stick(float(number(0)), float(number(1)));
+    } else if (e.cmd == "pad") {
+      const game::PadButton b = game::pad_button_by_name(arg(0));
+      if (b == game::PadButton::Count) return false;
+      pad_.button(b, number(1) != 0);
     } else if (e.cmd == "shot") {
       return write_ppm(arg(0));
     } else if (e.cmd == "ram") {
@@ -357,6 +376,8 @@ private:
 
   const Options& opt_;
   Machine& m_;
+  game::Pad pad_;
+  std::unique_ptr<Gamepad> gamepad_;
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
   SDL_Texture* texture_ = nullptr;

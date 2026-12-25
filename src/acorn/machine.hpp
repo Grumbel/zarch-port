@@ -23,6 +23,7 @@ public:
   static constexpr int FRAME_US = 20000;                             // 50 Hz
   static constexpr double AUDIO_RATE = 1e6 / Sound::PERIOD;          // mono
   enum Button { ADJUST = 1, MENU = 2, SELECT = 4 };                  // right, middle, left
+  enum Source { MOUSE, PAD, SOURCES };  // a button is down if it is in any
 
   Machine();
 
@@ -34,7 +35,12 @@ public:
   void key(int inkey, bool down);
   void type(uint8_t character);
   void mouse_move(double dx, double dy);  // units of 1/1280 of the width, right and up
-  void mouse_button(Button button, bool down);
+  void mouse_from_center(double dx, double dy);  // the center for Zarch
+  void level_mouse(double distance);  // the direction stays, the distance from there is set
+  void mouse_button(Button button, bool down, Source source = MOUSE);
+
+  bool reading_line() const { return reading_line_; }
+  uint8_t last_of_line() const { return line_last_; }  // 0 if nothing is typed
 
   void set_cpu_speed(double times) { cpu_speed_ = times; }
 
@@ -72,11 +78,12 @@ private:
   std::vector<std::string> log_;
   std::string message_;
   double mouse_x_ = 640, mouse_y_ = 512;
-  uint32_t buttons_ = 0;
+  std::array<uint32_t, SOURCES> buttons_{};
   double cpu_speed_ = 1, cycle_budget_ = 0;
   uint64_t frame_ = 0, wait_until_ = 0;
   int time_us_ = 0, sound_due_us_ = 0;  // within the frame
   uint32_t line_length_ = 0;
+  uint8_t line_last_ = 0;
   bool waiting_ = false, reading_line_ = false, escape_ = false, halted_ = false;
 };
 

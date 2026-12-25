@@ -36,6 +36,9 @@ R11 is &1FEC0 almost everywhere and points at the variables:
 | +&1EC | fuel, up to &1400 |
 | +&266 | ships left |
 | +&267 | the ship is intact |
+| +&228 | heading of the ship, 2^32 is a full turn; from the right, clockwise |
+| +&22C | its tilt |
+| +&268 | last key, "p" while paused |
 | +&269 | cheat keys are on |
 | +&26C | attack wave, from 0 |
 | +&270 | sound is on |
@@ -61,6 +64,15 @@ Code:
 
 Holding U and T while pressing Q turns on cheat keys: L gives a ship, F fuel, and D
 turns the demo on or off.
+
+&F0E8 is 1 during the title and 3 after it.
+
+## Steering
+
+&C2C8 makes an angle and a distance from the mouse's position relative to (512, 512).
+The angle becomes the heading, the distance the tilt: 0.35 degrees per unit, 180 at 511.
+Up to a distance of 32 the tilt is 0, but the heading still follows. Heading and tilt go
+half of the way with each picture.
 
 ## Timing
 

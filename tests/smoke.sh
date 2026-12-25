@@ -48,16 +48,76 @@ cat > score.txt <<EOF
 +150 shot score-again.ppm
 +1 quit
 EOF
+# With a gamepad: heading and tilt, pause, the name, and leaving the demo.
+cat > pad.txt <<EOF
+60 pad start 1
++5 pad start 0
+140 pad rt 1
+150 stick 1 0
+200 ram pad-tilted.ram
++0 shot pad-tilted.ppm
++0 stick 0 0
+220 ram pad-level.ram
++0 pad rt 0
++1 pad a 1
++20 shot pad-fire.ppm
++1 pad a 0
++1 pad start 1
++5 pad start 0
++10 ram pad-paused.ram
++30 ram pad-paused2.ram
++1 poke 200a0 c351
++1 pad back 1
++5 pad back 0
+400 pad a 1
++5 pad a 0
+550 pad up 1
++45 pad up 0
++5 pad right 1
++5 pad right 0
++5 pad down 1
++5 pad down 0
++5 pad right 1
++5 pad right 0
++5 pad left 1
++5 pad left 0
++5 shot pad-name.ppm
++1 pad a 1
++5 pad a 0
++60 shot pad-table.ppm
++0 ram pad-table.ram
++1 quit
+EOF
+cat > pad-demo.txt <<EOF
+1500 shot pad-demo.ppm
++0 pad start 1
++5 pad start 0
++150 shot pad-demo-over.ppm
++1 quit
+EOF
 run() { "$exe" --headless --verbose --script "$1.txt" --wav "$2.wav" "$disk" 2> "$2.log"; }
 run demo demo & a=$!
 run fly fly & b=$!
 run score score & c=$!
-wait $a; wait $b; wait $c
+run pad pad & d=$!
+run pad-demo pad-demo & e=$!
+wait $a; wait $b; wait $c; wait $d; wait $e
 mv fly.ram fly-first.ram
 run fly fly-again
 cmp fly.ram fly-first.ram
 cmp fly.wav fly-again.wav
-for log in demo.log fly.log score.log; do
+cmp pad-paused.ram pad-paused2.ram
+# Heading (+&228) and tilt (+&22C), of 65536: right, 90 degrees; then level, but still to the right.
+angle() { od -An -tu2 -j $(($2 + 2)) -N 2 "$1" | tr -d ' '; }
+near() { d=$(( ($1 - $2 + 98304) % 65536 - 32768 )); [ $d -ge -1100 ] && [ $d -le 1100 ] || { echo "gamepad: $3 is $1, not $2"; exit 1; }; }
+near "$(angle pad-tilted.ram 0x200E8)" 0 "heading"
+near "$(angle pad-tilted.ram 0x200EC)" 16384 "tilt"
+near "$(angle pad-level.ram 0x200E8)" 0 "heading after letting go"
+near "$(angle pad-level.ram 0x200EC)" 0 "tilt after letting go"
+# Up held from A to G, a second letter, a third one taken back.
+name=$(od -An -tx1 -j $((0x8004)) -N 3 pad-table.ram | tr -d ' ')
+[ "$name" = 472120 ] || { echo "gamepad: the name is $name"; exit 1; }
+for log in demo.log fly.log score.log pad.log pad-demo.log; do
   if [ -s $log ]; then echo "$log:"; cat $log; exit 1; fi
 done
 echo "ok; screenshots are in $out"

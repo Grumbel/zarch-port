@@ -25,9 +25,13 @@ add_library(acorn STATIC
 target_include_directories(acorn PUBLIC src)
 target_compile_options(acorn PRIVATE -Wall -Wextra)
 
+add_library(game STATIC src/game/pad.cpp)
+target_compile_options(game PRIVATE -Wall -Wextra)
+target_link_libraries(game PUBLIC acorn)
+
 add_executable(zarch src/main.cpp)
 target_compile_options(zarch PRIVATE -Wall -Wextra)
-target_link_libraries(zarch PRIVATE acorn SDL3::SDL3)
+target_link_libraries(zarch PRIVATE game SDL3::SDL3)
 
 install(TARGETS zarch DESTINATION ${CMAKE_INSTALL_BINDIR})
 
@@ -35,6 +39,10 @@ if(BUILD_TESTING)
   add_executable(cpu_test tests/cpu_test.cpp)
   target_link_libraries(cpu_test PRIVATE acorn)
   add_test(NAME cpu COMMAND cpu_test)
+
+  add_executable(gamepad_test tests/gamepad_test.cpp)
+  target_link_libraries(gamepad_test PRIVATE game SDL3::SDL3)
+  add_test(NAME gamepad COMMAND gamepad_test)
 
   # Compares random instructions with Unicorn (QEMU): build/cpu_fuzz [COUNT]
   find_path(UNICORN_INCLUDE unicorn/unicorn.h)

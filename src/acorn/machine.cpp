@@ -4,6 +4,7 @@
 #include "acorn/machine.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <utility>
@@ -122,7 +123,21 @@ void Machine::mouse_move(double dx, double dy) {
   mouse_y_ = std::clamp(mouse_y_ + dy, 0.0, 1023.0);
 }
 
-void Machine::mouse_button(Button button, bool down) { buttons_ = down ? buttons_ | button : buttons_ & ~uint32_t(button); }
+void Machine::mouse_from_center(double dx, double dy) {
+  constexpr double CENTER = 512;
+  mouse_x_ = std::clamp(CENTER + dx, 0.0, 1279.0);
+  mouse_y_ = std::clamp(CENTER + dy, 0.0, 1023.0);
+}
+
+void Machine::level_mouse(double distance) {
+  const double dx = mouse_x_ - 512, dy = mouse_y_ - 512, length = std::hypot(dx, dy);
+  if (length > 0) mouse_from_center(dx / length * distance, dy / length * distance);
+}
+
+void Machine::mouse_button(Button button, bool down, Source source) {
+  uint32_t& b = buttons_[source];
+  b = down ? b | button : b & ~uint32_t(button);
+}
 
 // ---- picture ----------------------------------------------------------------
 
@@ -169,7 +184,7 @@ bool Machine::swi(uint32_t number) {
     case 0x1C:  // OS_Mouse
       r[0] = uint32_t(int32_t(mouse_x_));
       r[1] = uint32_t(int32_t(mouse_y_));
-      r[2] = buttons_;
+      r[2] = buttons_[MOUSE] | buttons_[PAD];
       r[3] = uint32_t(frame_ * 2);
       return true;
     case 0x28: {  // OS_BinaryToDecimal
@@ -248,7 +263,7 @@ bool Machine::read_key(uint32_t centiseconds) {
 
 bool Machine::read_line() {
   uint32_t* r = cpu.r;
-  if (!reading_line_) { reading_line_ = true; line_length_ = 0; }
+  if (!reading_line_) { reading_line_ = true; line_length_ = 0; line_last_ = 0; }
   const uint32_t buffer = r[0] & 0x03FFFFFF;
   while (!escape_ && !typed_.empty()) {
     const uint8_t c = typed_.front();
@@ -270,6 +285,7 @@ bool Machine::read_line() {
       vdu_.write(c);
     }
   }
+  line_last_ = line_length_ ? memory.read8(buffer + line_length_ - 1) : 0;
   if (!escape_) return false;
   r[1] = line_length_;
   cpu.c = true;
